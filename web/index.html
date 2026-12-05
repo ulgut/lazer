@@ -25,13 +25,13 @@
   </form>
   <form id="roomForm" hidden>
     <label for="playerName">Your name<input id="playerName" required maxlength="24" autocomplete="nickname" placeholder="Display name"></label>
-    <label id="joinCodeLabel" for="joinCode"><span id="joinCodeTitle">Invite link</span><input id="joinCode" autocomplete="off" spellcheck="false" placeholder="Paste an invite link"></label>
+    <label id="joinCodeLabel" for="joinCode">Invite link<input id="joinCode" maxlength="25000" autocomplete="off" spellcheck="false" placeholder="Paste an invite link"></label>
     <button id="roomSubmit" type="submit">Continue</button>
   </form>
   <div id="room" hidden>
     <div id="roster"></div>
     <label id="botsLabel" for="botsPerTeam" hidden>Bots per team <input id="botsPerTeam" type="number" min="0" max="8" value="0"></label>
-    <label id="inviteLabel" for="outgoing" hidden><span id="linkTitle">Invite link</span> <strong id="roomCode"></strong><input id="outgoing" readonly></label>
+    <label id="inviteLabel" for="outgoing" hidden><span id="linkTitle">Invite link</span><input id="outgoing" readonly></label>
     <div class="buttons"><button id="copy" hidden>Share Invite Link</button><button id="newInvite" hidden>New Invite</button><button id="start" hidden>Start Game</button></div>
   </div>
   <button id="reset" hidden>Back</button>

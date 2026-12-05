@@ -9,16 +9,6 @@ async function completeIce(pc) {
     pc.addEventListener('icegatheringstatechange',changed); changed();
   });
 }
-function code(description) { return `SY5.${btoa(JSON.stringify(description.toJSON()))}`; }
-export function parse(text,type) {
-  const token=text.trim();
-  if(!token.startsWith('SY5.')||token.length>60000)throw new Error('Invalid code');
-  try {
-    const result=JSON.parse(atob(token.slice(4)));
-    if(result.type!==type||typeof result.sdp!=='string') throw new Error();
-    return result;
-  } catch {throw new Error('Invalid code');}
-}
 function peer() {
   const pc=new RTCPeerConnection(config);
   return {pc,control:null,fast:null,input:null,lastInput:0};
@@ -26,7 +16,7 @@ function peer() {
 export async function offer(p) {
   await p.pc.setLocalDescription(await p.pc.createOffer());
   await completeIce(p.pc);
-  return code(p.pc.localDescription);
+  return p.pc.localDescription.sdp;
 }
 export function makeHostPeer() {
   const p=peer();
@@ -49,7 +39,7 @@ export async function answer(p, description) {
   await p.pc.setRemoteDescription(description);
   await p.pc.setLocalDescription(await p.pc.createAnswer());
   await completeIce(p.pc);
-  return code(p.pc.localDescription);
+  return p.pc.localDescription.sdp;
 }
 export function ready(p) {return p.control?.readyState==='open'&&p.fast?.readyState==='open';}
 export function send(p,data) { if(p.fast?.readyState==='open'&&p.fast.bufferedAmount<16384) p.fast.send(data); }

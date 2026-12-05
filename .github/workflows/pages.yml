@@ -36,11 +36,6 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
-      - name: Build with configured signaling service
-        if: ${{ vars.LAZER_SIGNAL_URL != '' }}
-        run: npm run build
-        env:
-          LAZER_SIGNAL_URL: ${{ vars.LAZER_SIGNAL_URL }}
       - uses: actions/upload-pages-artifact@v5
         with:
           path: dist

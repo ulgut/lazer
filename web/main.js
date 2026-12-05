@@ -9,20 +9,15 @@ const $=id=>document.getElementById(id);
 const show=(id,visible)=>{$(id).hidden=!visible;};
 const status=text=>{$('status').textContent=text;};
 const buttons=['practice','host','join','controls'];
-const signalUrl=LAZER_SIGNAL_URL;
 const params=new URLSearchParams(location.hash.slice(1));
-const invite=params.get('room'), inviteLink=params.get('invite'), replyLink=params.get('reply');
-const linkMode=!signalUrl||inviteLink!==null;
-let roomSocket, lobbyCode='', activeName='', action, linkChannel, generatingInvite=false;
+const inviteLink=params.get('invite'), replyLink=params.get('reply');
+let activeName='', action, linkChannel, generatingInvite=false;
 const issuedLinks=new Set();
 const roomPeers=new Map();
-const roomSend=message=>{if(roomSocket?.readyState===WebSocket.OPEN)roomSocket.send(JSON.stringify(message));};
 const nameField=$('playerName');
 try{nameField.value=localStorage.getItem('lazer.name')??'';}catch{/* Storage is optional. */}
 const cleanName=value=>typeof value==='string'?value.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,24):'';
 const nameKey=name=>name.normalize('NFKC').trim().replace(/\s+/gu,' ').toLowerCase();
-const normalizeCode=value=>value.trim().toUpperCase();
-const validCode=value=>/^[0-9A-HJKMNP-TV-Z]{8}$/.test(value);
 let names=[];
 const nameOf=id=>names[id]||`Player ${id+1}`;
 const bindings=createBindings(), pressedInputs=new Map();
@@ -240,7 +235,7 @@ function refreshHost() {
   const connecting=[...roomPeers.values()].filter(p=>!peers.includes(p)).length;
   const ready=peers.filter(net.ready);
   $('roster').textContent=[activeName,...ready.map(p=>p.name)].join(', ')+(connecting?` · ${connecting} connecting…`:'');
-  $('start').disabled=linkMode?!activeName:!lobbyCode||roomSocket?.readyState!==WebSocket.OPEN;
+  $('start').disabled=!activeName;
   $('newInvite').disabled=generatingInvite||roomPeers.size>=7;
 }
 function choose(type, linkCode=null) {
@@ -248,9 +243,6 @@ function choose(type, linkCode=null) {
   show('menu',false);show('roomForm',true);show('reset',true);
   const code=$('joinCode');
   code.disabled=type==='host';code.value=linkCode??'';
-  code.maxLength=linkMode?25_000:8;
-  $('joinCodeTitle').textContent=linkMode?'Invite link':'Game code';
-  code.placeholder=linkMode?'Paste an invite link':'8-character code';
   show('joinCodeLabel',type==='guest'&&linkCode===null);
   $('roomSubmit').textContent=type==='host'?'Create Lobby':'Join Lobby';
   status(type==='guest'&&linkCode!==null?'Enter or confirm your name to join.':'');
@@ -258,16 +250,14 @@ function choose(type, linkCode=null) {
 }
 $('roomForm').onsubmit=e=>{
   e.preventDefault();
-  const name=cleanName(nameField.value), input=$('joinCode').value.trim();
-  const code=linkMode?input:normalizeCode(input);
+  const name=cleanName(nameField.value), link=$('joinCode').value.trim();
   if(!name){status('Enter your name.');nameField.focus();return;}
-  if(action==='guest'&&!linkMode&&!validCode(code)){status('Invalid code');show('joinCodeLabel',true);$('joinCode').focus();return;}
   activeName=name;
   try{localStorage.setItem('lazer.name',name);}catch{/* Storage is optional. */}
-  if(linkMode)openLinkRoom(action,code);else openRoom(action,code);
+  openLinkRoom(action,link);
 };
-function showShare(url,kind,code='') {
-  $('outgoing').value=url;$('linkTitle').textContent=`${kind} link`;$('roomCode').textContent=code;
+function showShare(url,kind) {
+  $('outgoing').value=url;$('linkTitle').textContent=`${kind} link`;
   $('copy').textContent=`${navigator.share?'Share':'Copy'} ${kind} Link`;
   show('inviteLabel',true);show('copy',true);
 }
@@ -312,7 +302,7 @@ function dropped(p) {
       if(ended||!p.playerId)return;
       const humans=game.remove_player(p.playerId);
       if(humans<=1){snapshot=game.snapshot();updateHud();finish();}
-    }else {roomSend({type:'reject',id:p.roomId});refreshHost();}
+    }else refreshHost();
   }else if(p===guest) {
     guest=null;p.pc.close();
     if(mode==='playing'){finish();return;}
@@ -362,12 +352,12 @@ function readState(s,id) {
   const n=s[4];
   return Number.isInteger(n)&&n>=2&&n<=MAX_ACTORS&&Number.isInteger(id)&&id>=0&&id<n&&s.length>=playerOffset(n)&&s.length<=playerOffset(n)+n*8&&(s.length-playerOffset(n))%8===0&&s.every(Number.isFinite);
 }
-async function connectGuest(code,linkId=null){
+async function connectGuest(sdp,linkId){
   if(guest)return;
   let p;
   try {
-    const description=linkId?{type:'offer',sdp:code}:net.parse(code,'offer');
-    status(linkId?'Preparing your reply link…':'Establishing a direct connection…');
+    const description={type:'offer',sdp};
+    status('Preparing your reply link…');
     guest=net.makeGuestPeer((p,c)=>{
       c.onopen=()=>{if(net.ready(p)){
         show('inviteLabel',false);show('copy',false);status('Joined. Waiting for the host to start.');
@@ -393,15 +383,12 @@ async function connectGuest(code,linkId=null){
     p=guest;watch(p);
     const reply=await net.answer(p,description);
     if(guest!==p)return;
-    if(linkId){
-      const sdp=net.parse(reply,'answer').sdp;
-      const url=await makeLink('reply',{v:LINK_VERSION,id:linkId,sdp,name:activeName});
-      if(guest!==p)return;
-      showShare(url,'Reply');status('Send your reply link to the host and keep this tab open.');
-    }else roomSend({type:'answer',code:reply});
-  } catch(e) {
+    const url=await makeLink('reply',{v:LINK_VERSION,id:linkId,sdp:reply,name:activeName});
+    if(guest!==p)return;
+    showShare(url,'Reply');status('Send your reply link to the host and keep this tab open.');
+  } catch {
     if(p&&guest!==p)return;
-    guest=null;p?.pc.close();status(e.message);
+    guest=null;p?.pc.close();show('room',false);show('roomForm',true);show('joinCodeLabel',true);status('Invalid code');
   }
 }
 async function newInvite() {
@@ -412,7 +399,7 @@ async function newInvite() {
   if(issuedLinks.size>128)issuedLinks.delete(issuedLinks.values().next().value);
   try{
     p=newHostPeer(id,'');roomPeers.set(id,p);refreshHost();
-    const sdp=net.parse(await net.offer(p),'offer').sdp;
+    const sdp=await net.offer(p);
     const url=await makeLink('invite',{v:LINK_VERSION,id,sdp});
     if(mode!=='lobby'||roomPeers.get(id)!==p)return;
     p.timer=setTimeout(()=>dropped(p),15*60_000);
@@ -476,71 +463,8 @@ async function deliverReply() {
   }catch(e){status(e.message);}
 }
 
-function openRoom(type,code) {
-  role=type;
-  status(type==='host'?'Creating lobby…':'Joining lobby…');
-  let socket, rejected=false;
-  try{socket=new WebSocket(signalUrl);}catch{status('The lobby service address is invalid.');return;}
-  roomSocket=socket;$('roomSubmit').disabled=true;
-  function recover(text,field) {
-    status(text);show('room',false);show('roomForm',true);
-    show('joinCodeLabel',type==='guest'&&(invite===null||text==='Invalid code'));
-    $('roomSubmit').disabled=false;
-    if(field==='name')nameField.select();
-  }
-  const connectTimeout=setTimeout(()=>socket.close(),10000);
-  socket.onopen=()=>{clearTimeout(connectTimeout);roomSend({type:type==='host'?'create':'join',name:activeName,code});};
-  socket.onclose=()=>{
-    clearTimeout(connectTimeout);
-    if(roomSocket!==socket||mode!=='lobby'||rejected)return;
-    lobbyCode='';
-    recover('Lobby service unavailable.');refreshHost();
-  };
-  socket.onmessage=async({data})=>{
-    if(roomSocket!==socket)return;
-    let m;try{m=JSON.parse(data);}catch{return;}
-    if(!m||typeof m!=='object')return;
-    if(m.type==='error'){
-      rejected=true;lobbyCode='';
-      const p=guest;guest=null;p?.pc.close();
-      recover(m.text,m.field);socket.close();return;
-    }
-    if(m.type==='created'&&type==='host'){
-      lobbyCode=m.code;
-      const link=new URL(location.href);link.hash=new URLSearchParams({room:lobbyCode});
-      showShare(link.href,'Invite',lobbyCode);
-      show('roomForm',false);show('room',true);show('start',true);show('botsLabel',true);
-      refreshHost();status('Share the link or the 8-character code.');return;
-    }
-    if(m.type==='joined'&&type==='guest'){
-      show('roomForm',false);show('room',true);$('roster').textContent=activeName;
-      status('Connecting to the host…');return;
-    }
-    if(m.type==='offer'&&type==='guest'){await connectGuest(m.code);return;}
-    if(type!=='host')return;
-    if(m.type==='peer'){
-      if(mode!=='lobby'){roomSend({type:'reject',id:m.id});return;}
-      if(roomPeers.has(m.id)||roomPeers.size>=7)return;
-      let p;
-      try{
-        p=newHostPeer(m.id,cleanName(m.name));roomPeers.set(m.id,p);refreshHost();
-        p.timer=setTimeout(()=>dropped(p),35000);
-        const offer=await net.offer(p);
-        if(roomPeers.get(m.id)===p)roomSend({type:'offer',id:m.id,code:offer});
-      }catch{if(p)dropped(p);else roomSend({type:'reject',id:m.id});}
-    }
-    const p=roomPeers.get(m.id);
-    if(!p)return;
-    if(m.type==='left'&&mode==='lobby')dropped(p);
-    if(m.type==='answer'&&mode==='lobby'&&!p.accepted){
-      p.accepted=true;
-      try{await p.pc.setRemoteDescription(net.parse(m.code,'answer'));}catch{dropped(p);}
-    }
-  };
-}
 $('start').onclick=()=>{
   if(mode!=='lobby'||$('start').disabled)return;
-  roomSend({type:'lock'});
   peers=peers.filter(net.ready);
   for(const p of roomPeers.values())if(!peers.includes(p))dropped(p);
   game=new Game(peers.length+1,crypto.getRandomValues(new Uint32Array(1))[0],false);
@@ -608,13 +532,5 @@ else try {
   for(const id of buttons)$(id).disabled=false;
   status(`${view.backend} ready`);
   if(inviteLink!==null)choose('guest',location.href);
-  else if(invite!==null&&signalUrl){
-    const code=normalizeCode(invite);
-    if(validCode(code)){
-      choose('guest',code);
-      status('Enter or confirm your name to join.');
-      nameField.select();
-    }else{choose('guest');status('Invalid code');}
-  }
   requestAnimationFrame(frame);
 } catch(error) {console.error(error);status(`Could not start the game: ${error.message}`);}

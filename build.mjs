@@ -7,4 +7,4 @@ await cp('web/chat.css', 'dist/chat.css');
 await cp('pkg/lazer_bg.wasm', 'dist/lazer_bg.wasm');
 await cp('node_modules/three/LICENSE', 'dist/three-LICENSE.txt');
 await writeFile('dist/.nojekyll', '');
-await build({ entryPoints: ['web/main.js'], bundle: true, minify: true, format: 'esm', outfile: 'dist/main.js', define: { LAZER_SIGNAL_URL: JSON.stringify(process.env.LAZER_SIGNAL_URL || '') } });
+await build({ entryPoints: ['web/main.js'], bundle: true, minify: true, format: 'esm', outfile: 'dist/main.js' });

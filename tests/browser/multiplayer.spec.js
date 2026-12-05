@@ -149,10 +149,6 @@ test('equal numbers of bots play and the host leaving ends the match', async ({ 
       const after=await stateAt(guest,2);
       return Math.hypot(after.x-before.x,after.z-before.z);
     }).toBeGreaterThan(1);
-    const tagPattern=/\[Server\] .+ \[shot\] <.+>/;
-    const guestTag=guest.locator('#chatLog > div').filter({hasText:tagPattern}).first();
-    await expect(guestTag).toBeVisible({timeout:40_000});
-    await expect(host.locator('#chatLog')).toContainText(await guestTag.innerText());
     await host.goto('about:blank');
     await expect(guest.getByRole('button',{name:'Return to lobby'})).toBeVisible();
   } finally {
