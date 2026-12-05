@@ -270,6 +270,7 @@ pub struct Game {
     tick: u32,
     practice: bool,
     beams: Vec<[f32; 8]>,
+    tags: Vec<u32>,
     winner: i32,
     bots: Vec<Bot>,
     nav: Option<Nav>,
@@ -322,6 +323,7 @@ impl Game {
             tick: 0,
             practice,
             beams: Vec::new(),
+            tags: Vec::new(),
             winner: -1,
             bots: Vec::new(),
             nav: None,
@@ -452,6 +454,7 @@ impl Game {
             if let Some(id) = hit {
                 self.score[team] += 1;
                 self.players[i].kills += 1;
+                self.tags.extend([i as u32, id as u32]);
                 let q = &mut self.players[id];
                 let view = q.input;
                 let (last_shot, kills, deaths) = (q.last_shot, q.kills, q.deaths + 1);
@@ -475,6 +478,9 @@ impl Game {
                 }
             }
         }
+    }
+    pub fn take_tags(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.tags)
     }
     pub fn snapshot(&self) -> Vec<f32> {
         let mut v =
@@ -585,6 +591,8 @@ mod tests {
         let snapshot = g.snapshot();
         assert_eq!(&snapshot[12..14], &[1., 0.]);
         assert_eq!(&snapshot[22..24], &[0., 1.]);
+        assert_eq!(g.take_tags(), [0, 1]);
+        assert!(g.take_tags().is_empty());
     }
     #[test]
     fn cover_blocks_a_tag() {
@@ -606,6 +614,7 @@ mod tests {
         g.step();
         assert_eq!(g.score, [0, 0]);
         assert_eq!(g.players[1].pos, original);
+        assert!(g.take_tags().is_empty());
     }
     #[test]
     fn torso_scores_but_legs_do_not() {

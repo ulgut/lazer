@@ -35,15 +35,38 @@ let hostTimer, lastSimAt=0;
 let sound, oldScore=0, chatting=false, paused=false, lastChat=-Infinity;
 let lastShot=-1, reloadTicks, reloadProgress=1, fireUntil=0;
 const charge=$('chargeFill');
-function printChat(id,text) {
-  const n=snapshot?.[4];
-  if(!snapshot||!Number.isInteger(id)||id<0||id>=n||typeof text!=='string'||!text.trim()||text.length>180)return;
-  const log=$('chatLog'), row=document.createElement('div'), name=document.createElement('b');
-  name.className=snapshot[playerOffset(id)+5]===0?'blue':'red';
-  name.textContent=`${id===self?'You':nameOf(id)}: `;
-  row.append(name,document.createTextNode(text));log.append(row);
+function appendChat(...parts) {
+  const log=$('chatLog'),row=document.createElement('div');
+  row.append(...parts);log.append(row);
   while(log.childElementCount>8)log.firstElementChild.remove();
   setTimeout(()=>row.classList.add('faded'),8500);
+}
+function knownPlayer(id) {
+  return !!snapshot&&Number.isInteger(id)&&id>=0&&id<snapshot[4];
+}
+function chatName(id,text) {
+  const name=document.createElement('b');
+  name.className=snapshot[playerOffset(id)+5]===0?'blue':'red';
+  name.textContent=text;return name;
+}
+function printChat(id,text) {
+  if(!knownPlayer(id)||typeof text!=='string'||!text.trim()||text.length>180)return;
+  appendChat(chatName(id,`${id===self?'You':nameOf(id)}: `),text);
+}
+function printTag(shooter,target) {
+  if(!knownPlayer(shooter)||!knownPlayer(target)||shooter===target)return;
+  const server=document.createElement('b');server.className='server-tag';server.textContent='[Server]';
+  appendChat(server,' ',chatName(shooter,nameOf(shooter)),' [shot] <',chatName(target,nameOf(target)),'>');
+}
+function reportTags() {
+  const events=game.take_tags();
+  for(let i=0;i+1<events.length;i+=2){
+    const shooter=events[i],target=events[i+1];
+    printTag(shooter,target);
+    if(role!=='host')continue;
+    const event=JSON.stringify({type:'tag',shooter,target});
+    for(const p of peers)if(p.control.readyState==='open')p.control.send(event);
+  }
 }
 function relayChat(id,text) {
   printChat(id,text);
@@ -237,7 +260,7 @@ $('copy').onclick=async()=>{
   }
 };
 $('host').onclick=()=>choose('host');$('join').onclick=()=>choose('guest');
-$('practice').onclick=()=>{role='practice';game=new Game(2,1,true);begin(game.snapshot(),0);lock();};
+$('practice').onclick=()=>{role='practice';game=new Game(2,1,true);begin(game.snapshot(),0,[cleanName(nameField.value)||'You','Target']);lock();};
 function hostPeerReady(p) {
   if(mode!=='lobby'||roomPeers.get(p.roomId)!==p||!net.ready(p)||peers.includes(p))return;
   clearTimeout(p.timer);peers.push(p);refreshHost();
@@ -318,6 +341,7 @@ async function connectGuest(code,linkId=null){
             const m=JSON.parse(data);
             if(m.type==='leave'){dropped(p);return;}
             if(m.type==='chat'&&mode==='playing'){printChat(m.id,m.text);return;}
+            if(m.type==='tag'&&mode==='playing'){printTag(m.shooter,m.target);return;}
             const s=Float32Array.from(m.state);
             if(m.type==='start'&&mode==='lobby'&&readState(s,m.id))begin(s,m.id,m.names);
             if(m.type==='finish'&&mode==='playing'&&readState(s,self))snapshot=s;
@@ -510,7 +534,9 @@ function advance(now) {
     game.step();ticked=true;
   }
   if(!ticked)return;
+  const previousTags=snapshot[1]+snapshot[2];
   snapshot=game.snapshot();
+  if(snapshot[1]+snapshot[2]>previousTags)reportTags();
   if(role==='host'&&(snapshot[0]-lastSentTick>=3||snapshot[3]>=0)){
     lastSentTick=snapshot[0];
     if(snapshot[3]>=0)clearInterval(hostTimer);
