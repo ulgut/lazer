@@ -3,48 +3,60 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-permissions:
-  contents: read
-  actions: read
-  pages: write
-  id-token: write
+permissions: {}
+defaults:
+  run:
+    shell: bash
 concurrency:
   group: pages
   cancel-in-progress: false
 jobs:
   build:
-    runs-on: ubuntu-latest
+    if: github.repository == 'ulgut/lazer' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          targets: wasm32-unknown-unknown
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          cache: npm
+          package-manager-cache: false
       - name: Install wasm-pack
         run: |
-          cd "$RUNNER_TEMP"
+          directory=$(mktemp -d "$RUNNER_TEMP/wasm-pack.XXXXXX")
+          cd "$directory"
           release=wasm-pack-v0.13.1-x86_64-unknown-linux-musl
-          curl -fsSL --retry 3 "https://github.com/wasm-bindgen/wasm-pack/releases/download/v0.13.1/$release.tar.gz" -o "$release.tar.gz"
-          echo "c539d91ccab2591a7e975bcf82c82e1911b03335c80aa83d67ad25ed2ad06539  $release.tar.gz" | sha256sum -c -
-          tar -xzf "$release.tar.gz"
-          echo "$RUNNER_TEMP/$release" >> "$GITHUB_PATH"
+          curl -fsSL --proto '=https' --retry 3 "https://github.com/wasm-bindgen/wasm-pack/releases/download/v0.13.1/$release.tar.gz" -o "$release.tar.gz"
+          printf '%s  %s\n' c539d91ccab2591a7e975bcf82c82e1911b03335c80aa83d67ad25ed2ad06539 "$release.tar.gz" | sha256sum --check --strict -
+          tar -xzf "$release.tar.gz" --no-same-owner --no-same-permissions
+          printf '%s\n' "$directory/$release" >> "$GITHUB_PATH"
       - run: cargo test --locked
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run build
-      - run: npx playwright install --with-deps chromium
+      - run: ./node_modules/.bin/playwright install chromium
       - run: npm run test:e2e
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: dist
   deploy:
+    if: github.repository == 'ulgut/lazer' && github.ref == 'refs/heads/main'
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/deploy-pages@v5
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deployment
