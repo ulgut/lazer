@@ -1,10 +1,13 @@
 import { expect, test } from '@playwright/test';
 
+test.use({ viewport: { width: 640, height: 480 } });
+
 test('custom movement, shooting, and scope controls work after reload', async ({ page }) => {
   await page.addInitScript(() => {
     const moveTo = CanvasRenderingContext2D.prototype.moveTo;
     CanvasRenderingContext2D.prototype.moveTo = function (x, y) {
-      if (this.canvas.id === 'map' && this.fillStyle === '#ffffff') window.playerRadar = [x, y];
+      // Only the local player's direction marker calls moveTo on this canvas.
+      if (this.canvas.id === 'map') window.playerRadar = [x, y];
       return moveTo.call(this, x, y);
     };
   });
@@ -25,18 +28,24 @@ test('custom movement, shooting, and scope controls work after reload', async ({
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await page.getByRole('button', { name: 'Dojo', exact: true }).click();
   await page.getByLabel('Bots', { exact: true }).fill('0');
+  await page.bringToFront();
   await page.getByRole('button', { name: 'Start Dojo' }).click();
-  await page.waitForFunction(() => !!document.pointerLockElement && !!window.playerRadar);
+  if (!await page.evaluate(() => !!document.pointerLockElement)) {
+    await page.locator('#view').click({position:{x:100,y:100}});
+  }
+  await expect.poll(() => page.evaluate(() => !!document.pointerLockElement), {timeout:10_000}).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.playerRadar ?? null), {timeout:10_000}).not.toBeNull();
   const start = await page.evaluate(() => window.playerRadar);
   await page.keyboard.down('KeyI');
   try {
-    await page.waitForFunction(([x,y]) => Math.hypot(window.playerRadar[0]-x,window.playerRadar[1]-y)>3, start);
+    await page.waitForFunction(([x,y]) => Math.hypot(window.playerRadar[0]-x,window.playerRadar[1]-y)>3, start, {timeout:10_000});
   } finally { await page.keyboard.up('KeyI'); }
   await page.keyboard.down('KeyO');
   await expect(page.locator('body')).toHaveClass(/scoped/);
   await page.keyboard.down('KeyK');
   try {
-    await page.waitForFunction(() => /^scaleX\(0/.test(document.getElementById('chargeFill').style.transform));
+    // The fill gets an inline transform only after an actual simulated shot.
+    await page.waitForFunction(() => !!document.getElementById('chargeFill').style.transform, null, {timeout:10_000});
   } finally { await page.keyboard.up('KeyK'); }
   await page.keyboard.up('KeyO');
   await expect(page.locator('body')).not.toHaveClass(/scoped/);

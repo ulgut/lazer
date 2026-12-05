@@ -4,6 +4,7 @@ const baseURL = 'http://127.0.0.1:8096';
 export default defineConfig({
   testDir: './tests/browser',
   timeout: 120_000,
+  workers: process.env.CI ? 1 : undefined,
   use: {
     baseURL,
     browserName: 'chromium',
