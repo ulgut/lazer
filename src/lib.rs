@@ -2,10 +2,15 @@ use std::vec;
 
 use wasm_bindgen::prelude::*;
 
+mod bots;
+use bots::{Bot, Nav};
+
 const DT: f32 = 1. / 60.;
 const HEIGHT: f32 = 1.65;
 const R: f32 = 0.32;
 const MAX: usize = 8;
+const MAX_BOTS_PER_TEAM: usize = 8;
+const PLAYER_FIELDS: usize = 10;
 const WIN: u32 = 10;
 const SPRINT: u32 = 64;
 const SCOPE: u32 = 128;
@@ -147,6 +152,7 @@ struct Player {
     deaths: u32,
     safe: u8,
     lane: usize,
+    active: bool,
 }
 impl Player {
     fn new(team: usize, lane: usize, practice: bool) -> Self {
@@ -154,7 +160,7 @@ impl Player {
         let (distance, z) = if practice {
             (21.5, [-1.4, 1.4, -5.5, 5.5][lane % 4])
         } else {
-            (76., [-7., 7., -2.5, 2.5][lane % 4])
+            ([76., 74., 78.][lane / 4], [-7., 7., -2.5, 2.5][lane % 4])
         };
         let x = -side * distance;
         let yaw = side
@@ -173,6 +179,7 @@ impl Player {
             deaths: 0,
             safe: 65,
             lane,
+            active: true,
         }
     }
 }
@@ -258,11 +265,14 @@ fn motion(p: &mut Player, boxes: &[Box3]) {
 pub struct Game {
     boxes: Vec<Box3>,
     players: Vec<Player>,
+    human_slots: usize,
     score: [u32; 2],
     tick: u32,
     practice: bool,
     beams: Vec<[f32; 8]>,
     winner: i32,
+    bots: Vec<Bot>,
+    nav: Option<Nav>,
 }
 #[wasm_bindgen]
 impl Game {
@@ -307,12 +317,39 @@ impl Game {
         Self {
             boxes: if practice { dojo() } else { switchyard() },
             players,
+            human_slots: if practice { 1 } else { count },
             score: [0; 2],
             tick: 0,
             practice,
             beams: Vec::new(),
             winner: -1,
+            bots: Vec::new(),
+            nav: None,
         }
+    }
+    pub fn add_bots(&mut self, count: usize) {
+        let count = count.min(MAX_BOTS_PER_TEAM);
+        if self.practice || self.tick != 0 || !self.bots.is_empty() || count == 0 {
+            return;
+        }
+        for team in 0..2 {
+            let first_lane = self.players.iter().filter(|p| p.team == team).count();
+            for i in 0..count {
+                self.bots.push(Bot::new(self.players.len()));
+                self.players.push(Player::new(team, first_lane + i, false));
+            }
+        }
+        self.nav = Some(Nav::new(&self.boxes));
+    }
+    pub fn remove_player(&mut self, id: usize) -> usize {
+        if id < self.human_slots {
+            self.players[id].active = false;
+            self.players[id].input.bits = 0;
+        }
+        self.players[..self.human_slots]
+            .iter()
+            .filter(|p| p.active)
+            .count()
     }
     pub fn hitboxes(&self) -> Vec<f32> {
         TAG_ZONES.into_iter().flatten().collect()
@@ -335,7 +372,7 @@ impl Game {
     }
     pub fn input(&mut self, id: usize, bits: u32, yaw: f32, pitch: f32) {
         if let Some(p) = self.players.get_mut(id) {
-            if yaw.is_finite() && pitch.is_finite() {
+            if p.active && yaw.is_finite() && pitch.is_finite() {
                 p.input = Input {
                     bits: bits & 255,
                     yaw: yaw.rem_euclid(std::f32::consts::TAU),
@@ -350,7 +387,16 @@ impl Game {
         if self.winner >= 0 {
             return;
         }
+        if let Some(nav) = &mut self.nav {
+            for bot in &mut self.bots {
+                let input = bot.think(self.tick, &self.players, &self.boxes, nav);
+                self.players[bot.id].input = input;
+            }
+        }
         for (i, p) in self.players.iter_mut().enumerate() {
+            if !p.active {
+                continue;
+            }
             p.safe = p.safe.saturating_sub(1);
             if !(self.practice && i == 1) {
                 motion(p, &self.boxes);
@@ -358,7 +404,8 @@ impl Game {
         }
         for i in 0..self.players.len() {
             let p = &mut self.players[i];
-            if p.input.bits & 32 == 0
+            if !p.active
+                || p.input.bits & 32 == 0
                 || p.last_shot
                     .is_some_and(|tick| self.tick - tick < SHOT_COOLDOWN_TICKS)
             {
@@ -379,7 +426,7 @@ impl Game {
             }
             let mut hit = None;
             for (id, q) in self.players.iter().enumerate() {
-                if q.team == team || q.safe != 0 {
+                if !q.active || q.team == team || q.safe != 0 {
                     continue;
                 }
                 let [x, y, z] = q.pos;
@@ -430,13 +477,15 @@ impl Game {
         }
     }
     pub fn snapshot(&self) -> Vec<f32> {
-        let mut v = vec![
+        let mut v =
+            Vec::with_capacity(5 + PLAYER_FIELDS * self.players.len() + 8 * self.beams.len());
+        v.extend([
             self.tick as f32,
             self.score[0] as f32,
             self.score[1] as f32,
             self.winner as f32,
             self.players.len() as f32,
-        ];
+        ]);
         for p in &self.players {
             v.extend([
                 p.pos[0],
@@ -448,6 +497,7 @@ impl Game {
                 p.last_shot.map_or(-1., |tick| tick as f32),
                 p.kills as f32,
                 p.deaths as f32,
+                u8::from(p.active) as f32,
             ]);
         }
         for b in &self.beams {
@@ -460,6 +510,48 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bots_are_balanced_and_can_leave_spawn() {
+        let mut g = Game::new(8, 27, false);
+        g.add_bots(8);
+        assert_eq!(g.players.len(), 24);
+        for team in 0..2 {
+            assert_eq!(g.players[8..].iter().filter(|p| p.team == team).count(), 8);
+        }
+        let spawn = g.players[8].pos;
+        for _ in 0..220 {
+            g.step();
+        }
+        assert!((g.players[8].pos[0] - spawn[0]).abs() > 10.);
+    }
+    #[test]
+    fn bots_aim_and_fire_at_visible_enemies() {
+        let mut g = Game::new(1, 27, false);
+        g.add_bots(1);
+        g.players[1].pos = [-11., 0., 7.];
+        g.players[2].pos = [-6., 0., 7.];
+        for p in &mut g.players {
+            p.safe = 0;
+        }
+        for _ in 0..120 {
+            g.step();
+        }
+        assert!(g.players[1..].iter().any(|p| p.last_shot.is_some()));
+        assert!(g.score.iter().sum::<u32>() > 0);
+    }
+    #[test]
+    fn disconnect_preserves_ids_and_only_counts_humans() {
+        let mut g = Game::new(3, 7, false);
+        g.add_bots(1);
+        assert_eq!(g.remove_player(1), 2);
+        g.input(1, 32, 0., 0.);
+        g.step();
+        assert!(g.players[1].last_shot.is_none());
+        assert_eq!(g.snapshot()[5 + PLAYER_FIELDS + 9], 0.);
+        assert!(g.players[2].active);
+        assert_eq!(g.remove_player(2), 1);
+        assert!(g.players[3..].iter().all(|p| p.active));
+    }
     #[test]
     fn teams_balanced() {
         for n in 1..=MAX {
@@ -492,7 +584,7 @@ mod tests {
         assert_eq!(g.players[1].safe, 0);
         let snapshot = g.snapshot();
         assert_eq!(&snapshot[12..14], &[1., 0.]);
-        assert_eq!(&snapshot[21..23], &[0., 1.]);
+        assert_eq!(&snapshot[22..24], &[0., 1.]);
     }
     #[test]
     fn cover_blocks_a_tag() {

@@ -1,20 +1,25 @@
 import init, { Game, shot_cooldown_ticks } from '../pkg/lazer.js';
 import { createView, TEAM } from './render.js';
 import * as net from './net.js';
-import { playerOffset, rankedPlayers } from './state.js';
+import { MAX_ACTORS, MAX_BOTS_PER_TEAM, isActive, playerOffset, rankedPlayers } from './state.js';
+import { LINK_BUS, LINK_VERSION, makeLink, readLink, token } from './links.js';
 
 const $=id=>document.getElementById(id);
 const show=(id,visible)=>{$(id).hidden=!visible;};
 const status=text=>{$('status').textContent=text;};
 const buttons=['practice','host','join'];
-const signalUrl=LAZER_SIGNAL_URL||(['localhost','127.0.0.1','[::1]'].includes(location.hostname)?`${location.protocol==='https:'?'wss:':'ws:'}//${location.host}/signal`:'');
-const invite=new URLSearchParams(location.hash.slice(1)).get('room');
-let roomSocket, lobbyCode='', activeName='', action;
+const signalUrl=LAZER_SIGNAL_URL;
+const params=new URLSearchParams(location.hash.slice(1));
+const invite=params.get('room'), inviteLink=params.get('invite'), replyLink=params.get('reply');
+const linkMode=!signalUrl||inviteLink!==null;
+let roomSocket, lobbyCode='', activeName='', action, linkChannel, generatingInvite=false;
+const issuedLinks=new Set();
 const roomPeers=new Map();
 const roomSend=message=>{if(roomSocket?.readyState===WebSocket.OPEN)roomSocket.send(JSON.stringify(message));};
 const nameField=$('playerName');
 try{nameField.value=localStorage.getItem('lazer.name')??'';}catch{/* Storage is optional. */}
 const cleanName=value=>typeof value==='string'?value.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,24):'';
+const nameKey=name=>name.normalize('NFKC').trim().replace(/\s+/gu,' ').toLowerCase();
 const normalizeCode=value=>value.trim().toUpperCase();
 const validCode=value=>/^[0-9A-HJKMNP-TV-Z]{8}$/.test(value);
 let names=[];
@@ -26,7 +31,8 @@ const teamName=['Blue','Red'];
 const DT=1000/60;
 let view, game, snapshot, mode='lobby', role, ended=false, self=0, yaw=0, pitch=0, fire=false, scope=false;
 let guest, peers=[], lastScores='', lastSentTick=-1, carry=0, nextInput=0, previous=performance.now();
-let sound, oldScore=0, chatting=false, lastChat=-Infinity;
+let hostTimer, lastSimAt=0;
+let sound, oldScore=0, chatting=false, paused=false, lastChat=-Infinity;
 let lastShot=-1, reloadTicks, reloadProgress=1, fireUntil=0;
 const charge=$('chargeFill');
 function printChat(id,text) {
@@ -86,31 +92,39 @@ function weaponHud() {
   }
 }
 function lock() {
-  if(mode!=='playing'||ended) return;
+  if(mode!=='playing'||ended||paused)return;
   try {
     sound??=new AudioContext(); sound.resume().catch(()=>{});
     const result=view.canvas.requestPointerLock();result?.catch?.(()=>{});
   }catch{/* The next click on the arena can retry pointer lock. */}
 }
-function pause(title) {$('overlayTitle').textContent=title;show('capture',!ended);show('overlay',true);}
+function showMenu() {
+  paused=true;clearInput();show('overlay',true);
+  $('exit').focus({preventScroll:true});
+}
+function toggleMenu() {
+  if(paused){paused=false;show('overlay',false);$('exit').blur();if(!document.pointerLockElement)lock();}
+  else showMenu();
+}
 function clearInput() {keys.clear();fire=false;fireUntil=0;scope=false;document.body.classList.remove('scoped');}
 // Keep a fast tap alive across the next simulation tick or network input packet.
 function bits() {let result=((fire||performance.now()<fireUntil)?32:0)|(scope?128:0);for(const key of keys) result|=keyBits[key];return result;}
 function begin(state, id, roster=[]) {
-  names=Array.isArray(roster)?roster.slice(0,8).map(cleanName):[];
+  names=Array.isArray(roster)?roster.slice(0,MAX_ACTORS).map(cleanName):[];
   self=id; snapshot=state; const p=playerOffset(id);yaw=state[p+3];pitch=state[p+4];
-  mode='playing'; previous=performance.now(); carry=0;
+  mode='playing'; lastSimAt=previous=performance.now();carry=0;
+  if(role==='host')hostTimer=setInterval(()=>advance(performance.now()),DT);
   view.setArena(role==='practice');
   show('lobby',false); show('hud',true);
   show('leaderboard',role!=='practice');
   const t=state[p+5];
-  $('hint').textContent=`${role==='practice'?'PRACTICE':`${teamName[t].toUpperCase()} TEAM`} · Shift sprint · RMB scope · Enter chat · ESC release`;
+  $('hint').textContent=`${role==='practice'?'PRACTICE':`${teamName[t].toUpperCase()} TEAM`} · Shift sprint · RMB scope · / chat · Esc menu`;
   $('hint').style.color=TEAM[t];
   show('overlay',false);
 }
-function finish(title) {
+function finish() {
   if(ended) return;
-  ended=true;openChat(false);if(document.pointerLockElement) document.exitPointerLock();pause(title);
+  ended=true;clearInterval(hostTimer);openChat(false);if(document.pointerLockElement) document.exitPointerLock();showMenu();
 }
 function updateRanks() {
   const rows=rankedPlayers(snapshot).map(({id,team,kills,deaths})=>{
@@ -121,51 +135,54 @@ function updateRanks() {
     row.insertCell().textContent=kills;row.insertCell().textContent=deaths;
     return row;
   });
+  $('leaderboard').classList.toggle('compact',rows.length>10);
   $('ranks').replaceChildren(...rows);
 }
 function updateHud() {
   if(!snapshot) return;
   weaponHud();
-  const a=snapshot[1], b=snapshot[2], score=`${a}/${b}`;
+  let roster=0;
+  for(let id=0;id<snapshot[4];id++)if(isActive(snapshot,id))roster|=1<<id;
+  const a=snapshot[1], b=snapshot[2], score=`${a}/${b}/${roster}`;
   if(score!==lastScores) {
     if(role!=='practice')updateRanks();
     $('bluePoints').textContent=a;
     $('redPoints').textContent=b;
     if(a+b>oldScore) beep(); oldScore=a+b;lastScores=score;
   }
-  if(snapshot[3]>=0) finish(role==='practice'?'Practice complete!':`${teamName[snapshot[3]]} wins!`);
+  if(snapshot[3]>=0)finish();
 }
-function reset() { if(invite!==null)history.replaceState(null,'',location.pathname+location.search);location.reload(); }
-$('exit').onclick=reset;$('reset').onclick=reset;$('capture').onclick=lock;
+function reset() {if(location.hash)history.replaceState(null,'',location.pathname+location.search);location.reload();}
+$('exit').onclick=reset;$('reset').onclick=reset;
 document.addEventListener('pointerlockchange',()=>{
   if(mode!=='playing'||ended)return;
-  if(document.pointerLockElement===view.canvas)show('overlay',false);
-  else clearInput();
+  if(document.pointerLockElement!==view.canvas)clearInput();
 });
 document.addEventListener('keydown',e=>{
   if(mode!=='playing'||ended||e.isComposing)return;
-  if(e.key==='Enter'&&!chatting&&!e.repeat){e.preventDefault();openChat(true);return;}
-  if(chatting){if(e.key==='Escape'){e.preventDefault();openChat(false);}return;}
   if(e.key==='Escape'){
-    e.preventDefault();clearInput();
-    if(document.pointerLockElement===view.canvas)document.exitPointerLock();
-    pause('Mouse released · match continues');return;
+    e.preventDefault();if(e.repeat)return;
+    if(chatting)openChat(false);else toggleMenu();return;
   }
+  if(paused||chatting)return;
+  if(e.key==='/'&&!e.repeat){e.preventDefault();openChat(true);return;}
   if(document.pointerLockElement===view?.canvas&&keyBits[e.code]){keys.add(e.code);e.preventDefault();}
 });
 document.addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('blur',clearInput);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)clearInput();});
 document.addEventListener('click',e=>{
-  if(mode==='playing'&&!ended&&e.target===view.canvas&&!document.pointerLockElement)lock();
+  if(mode!=='playing'||e.target!==view.canvas||ended)return;
+  if(paused&&document.pointerLockElement===view.canvas)reset();
+  else if(!paused&&!document.pointerLockElement)lock();
 });
 document.addEventListener('mousemove',e=>{
-  if(document.pointerLockElement!==view?.canvas||ended||chatting) return;
+  if(document.pointerLockElement!==view?.canvas||ended||chatting||paused) return;
   const scale=scope?.00105:.0021;
   yaw=(yaw+e.movementX*scale)%(2*Math.PI);pitch=Math.min(1.5,Math.max(-1.5,pitch-e.movementY*scale));
 });
 document.addEventListener('mousedown',e=>{
-  if(document.pointerLockElement!==view?.canvas||ended||chatting) return;
+  if(document.pointerLockElement!==view?.canvas||ended||chatting||paused) return;
   if(e.button===0){fire=true;fireUntil=performance.now()+80;}
   if(e.button===2){scope=true;document.body.classList.add('scoped');}
 });
@@ -176,30 +193,48 @@ function refreshHost() {
   const connecting=[...roomPeers.values()].filter(p=>!peers.includes(p)).length;
   const ready=peers.filter(net.ready);
   $('roster').textContent=[activeName,...ready.map(p=>p.name)].join(', ')+(connecting?` · ${connecting} connecting…`:'');
-  $('start').disabled=!lobbyCode||roomSocket?.readyState!==WebSocket.OPEN;
+  $('start').disabled=linkMode?!activeName:!lobbyCode||roomSocket?.readyState!==WebSocket.OPEN;
+  $('newInvite').disabled=generatingInvite||roomPeers.size>=7;
 }
 function choose(type, linkCode=null) {
   action=type;
   show('menu',false);show('roomForm',true);show('reset',true);
   const code=$('joinCode');
   code.disabled=type==='host';code.value=linkCode??'';
+  code.maxLength=linkMode?25_000:8;
+  $('joinCodeTitle').textContent=linkMode?'Invite link':'Game code';
+  code.placeholder=linkMode?'Paste an invite link':'8-character code';
   show('joinCodeLabel',type==='guest'&&linkCode===null);
   $('roomSubmit').textContent=type==='host'?'Create Lobby':'Join Lobby';
-  status(type==='guest'&&linkCode!==null?`Joining game ${linkCode}`:'');
+  status(type==='guest'&&linkCode!==null?'Enter or confirm your name to join.':'');
   (cleanName(nameField.value)&&linkCode===null&&type==='guest'?code:nameField).focus();
 }
 $('roomForm').onsubmit=e=>{
   e.preventDefault();
-  const name=cleanName(nameField.value), code=normalizeCode($('joinCode').value);
+  const name=cleanName(nameField.value), input=$('joinCode').value.trim();
+  const code=linkMode?input:normalizeCode(input);
   if(!name){status('Enter your name.');nameField.focus();return;}
-  if(action==='guest'&&!validCode(code)){status('Invalid code');show('joinCodeLabel',true);$('joinCode').focus();return;}
+  if(action==='guest'&&!linkMode&&!validCode(code)){status('Invalid code');show('joinCodeLabel',true);$('joinCode').focus();return;}
   activeName=name;
   try{localStorage.setItem('lazer.name',name);}catch{/* Storage is optional. */}
-  openRoom(action,code);
+  if(linkMode)openLinkRoom(action,code);else openRoom(action,code);
 };
+function showShare(url,kind,code='') {
+  $('outgoing').value=url;$('linkTitle').textContent=`${kind} link`;$('roomCode').textContent=code;
+  $('copy').textContent=`${navigator.share?'Share':'Copy'} ${kind} Link`;
+  show('inviteLabel',true);show('copy',true);
+}
 $('copy').onclick=async()=>{
-  try{await navigator.clipboard.writeText($('outgoing').value);status('Invite link copied.');}
-  catch{$('outgoing').focus();$('outgoing').select();status('Copy the selected link with Ctrl+C or ⌘C.');}
+  const url=$('outgoing').value,title=`Lazer ${$('linkTitle').textContent}`;
+  try {
+    if(navigator.share&&(!navigator.canShare||navigator.canShare({url}))) {
+      await navigator.share({title,url});return;
+    }
+    await navigator.clipboard.writeText(url);status('Link copied. Send it in chat.');
+  } catch(e){
+    if(e.name==='AbortError')return;
+    $('outgoing').focus();$('outgoing').select();status('Copy the selected link with Ctrl+C or ⌘C.');
+  }
 };
 $('host').onclick=()=>choose('host');$('join').onclick=()=>choose('guest');
 $('practice').onclick=()=>{role='practice';game=new Game(2,1,true);begin(game.snapshot(),0);lock();};
@@ -208,20 +243,37 @@ function hostPeerReady(p) {
   clearTimeout(p.timer);peers.push(p);refreshHost();
 }
 function dropped(p) {
+  clearTimeout(p.disconnectTimer);clearTimeout(p.timer);
   if(role==='host') {
     if(roomPeers.get(p.roomId)!==p)return;
-    if(mode==='playing'){finish('Connection lost · return to the lobby to rematch');return;}
-    clearTimeout(p.timer);roomPeers.delete(p.roomId);roomSend({type:'reject',id:p.roomId});
-    peers=peers.filter(other=>other!==p);p.pc.close();refreshHost();
-  } else if(p===guest) {
-    if(mode==='playing'){finish('Connection lost · return to the lobby to rematch');return;}
+    roomPeers.delete(p.roomId);peers=peers.filter(other=>other!==p);p.pc.close();
+    if(mode==='playing'){
+      if(ended||!p.playerId)return;
+      const humans=game.remove_player(p.playerId);
+      if(humans<=1){snapshot=game.snapshot();updateHud();finish();}
+    }else {roomSend({type:'reject',id:p.roomId});refreshHost();}
+  }else if(p===guest) {
     guest=null;p.pc.close();
+    if(mode==='playing'){finish();return;}
     if($('status').textContent!=='Invalid code')status('Direct connection lost.');
   }
 }
 function watch(p) {
-  p.pc.onconnectionstatechange=()=>{if(['failed','closed'].includes(p.pc.connectionState))dropped(p);};
+  p.pc.onconnectionstatechange=()=>{
+    clearTimeout(p.disconnectTimer);
+    const state=p.pc.connectionState;
+    if(state==='failed'||state==='closed')dropped(p);
+    else if(state==='disconnected')p.disconnectTimer=setTimeout(()=>{
+      if(p.pc.connectionState==='disconnected')dropped(p);
+    },6000);
+  };
 }
+addEventListener('pagehide',()=>{
+  for(const p of role==='host'?roomPeers.values():guest?[guest]:[]){
+    try{if(p.control?.readyState==='open')p.control.send(JSON.stringify({type:'leave'}));}catch{/* Socket may already be gone. */}
+    p.pc.close();
+  }
+});
 function newHostPeer(roomId,name) {
     const p=net.makeHostPeer();p.roomId=roomId;p.name=name;watch(p);
     for(const c of [p.control,p.fast]) {c.onopen=()=>hostPeerReady(p);c.onclose=()=>dropped(p);}
@@ -229,8 +281,9 @@ function newHostPeer(roomId,name) {
       if(mode!=='playing'||ended||typeof data!=='string'||data.length>1500)return;
       try {
         const m=JSON.parse(data);
+        if(m.type==='leave'){dropped(p);return;}
         const now=performance.now();if(now-(p.lastChat??-Infinity)<450)return;
-        const id=peers.indexOf(p)+1;
+        const id=roomPeers.get(p.roomId)===p?p.playerId:0;
         if(m.type==='chat'&&id>0&&typeof m.text==='string'&&m.text.trim()&&m.text.length<=180){p.lastChat=now;relayChat(id,m.text.trim());}
       }catch{/* Ignore malformed messages. */}
     };
@@ -239,25 +292,31 @@ function newHostPeer(roomId,name) {
       const input=new Float32Array(data);
       if(!input.every(Number.isFinite))return;
       p.input=input;p.lastInput=performance.now();
+      // Incoming packets wake a background host even when its timers are throttled.
+      advance(p.lastInput);
     };
     return p;
 }
 function readState(s,id) {
   const n=s[4];
-  return Number.isInteger(n)&&n>=2&&n<=8&&Number.isInteger(id)&&id>=0&&id<n&&s.length>=playerOffset(n)&&s.length<=playerOffset(8)+128&&(s.length-playerOffset(n))%8===0&&s.every(Number.isFinite);
+  return Number.isInteger(n)&&n>=2&&n<=MAX_ACTORS&&Number.isInteger(id)&&id>=0&&id<n&&s.length>=playerOffset(n)&&s.length<=playerOffset(n)+n*8&&(s.length-playerOffset(n))%8===0&&s.every(Number.isFinite);
 }
-async function connectGuest(code){
+async function connectGuest(code,linkId=null){
   if(guest)return;
   let p;
   try {
-    const description=net.parse(code,'offer');status('Establishing a direct connection…');
+    const description=linkId?{type:'offer',sdp:code}:net.parse(code,'offer');
+    status(linkId?'Preparing your reply link…':'Establishing a direct connection…');
     guest=net.makeGuestPeer((p,c)=>{
-      c.onopen=()=>{if(net.ready(p))status('Joined. Waiting for the host to start.');};
+      c.onopen=()=>{if(net.ready(p)){
+        show('inviteLabel',false);show('copy',false);status('Joined. Waiting for the host to start.');
+      }};
       c.onclose=()=>dropped(p);
       c.onmessage=({data})=>{
         if(c===p.control && typeof data==='string'&&data.length<10000){
           try {
             const m=JSON.parse(data);
+            if(m.type==='leave'){dropped(p);return;}
             if(m.type==='chat'&&mode==='playing'){printChat(m.id,m.text);return;}
             const s=Float32Array.from(m.state);
             if(m.type==='start'&&mode==='lobby'&&readState(s,m.id))begin(s,m.id,m.names);
@@ -272,15 +331,91 @@ async function connectGuest(code){
     p=guest;watch(p);
     const reply=await net.answer(p,description);
     if(guest!==p)return;
-    roomSend({type:'answer',code:reply});
+    if(linkId){
+      const sdp=net.parse(reply,'answer').sdp;
+      const url=await makeLink('reply',{v:LINK_VERSION,id:linkId,sdp,name:activeName});
+      if(guest!==p)return;
+      showShare(url,'Reply');status('Send your reply link to the host and keep this tab open.');
+    }else roomSend({type:'answer',code:reply});
   } catch(e) {
     if(p&&guest!==p)return;
     guest=null;p?.pc.close();status(e.message);
   }
 }
+async function newInvite() {
+  if(role!=='host'||mode!=='lobby'||generatingInvite||roomPeers.size>=7)return;
+  generatingInvite=true;refreshHost();status('Preparing an invite link…');
+  let p;
+  const id=token();issuedLinks.add(id);
+  if(issuedLinks.size>128)issuedLinks.delete(issuedLinks.values().next().value);
+  try{
+    p=newHostPeer(id,'');roomPeers.set(id,p);refreshHost();
+    const sdp=net.parse(await net.offer(p),'offer').sdp;
+    const url=await makeLink('invite',{v:LINK_VERSION,id,sdp});
+    if(mode!=='lobby'||roomPeers.get(id)!==p)return;
+    p.timer=setTimeout(()=>dropped(p),15*60_000);
+    showShare(url,'Invite');status('Send this invite to one friend. Keep this lobby tab open.');
+  }catch(e){if(p)dropped(p);status(e.message);}
+  finally{generatingInvite=false;refreshHost();}
+}
+$('newInvite').onclick=newInvite;
+async function handleReply({data:m}) {
+  if(!m||m.kind!=='redeem'||typeof m.request!=='string'||!m.payload||!issuedLinks.has(m.payload.id))return;
+  const respond=text=>linkChannel.postMessage({kind:'result',request:m.request,text});
+  const {id,sdp,name}=m.payload, p=roomPeers.get(id), guestName=cleanName(name);
+  if(mode!=='lobby'||!p||p.accepted||typeof sdp!=='string'||!guestName){respond('Invalid code');return;}
+  const key=nameKey(guestName);
+  if(nameKey(activeName)===key||[...roomPeers.values()].some(other=>other!==p&&other.accepted&&nameKey(other.name)===key)){
+    respond('That name is already taken. Ask your friend to reopen the invite with a different name.');return;
+  }
+  p.name=guestName;p.accepted=true;
+  try {
+    await p.pc.setRemoteDescription({type:'answer',sdp});
+    if(mode!=='lobby'||roomPeers.get(id)!==p){respond('Invalid code');return;}
+    clearTimeout(p.timer);
+    if(!net.ready(p))p.timer=setTimeout(()=>{dropped(p);status('Couldn’t connect directly. Try a fresh invite or a different network.');},35_000);
+    status(net.ready(p)?`${guestName} joined.`:`Connecting to ${guestName}…`);
+    respond('Reply delivered. Return to your original lobby tab.');
+  }catch{p.accepted=false;respond('Invalid code');}
+}
+async function openLinkRoom(type,value) {
+  role=type;
+  if(type==='host'){
+    try{linkChannel=new BroadcastChannel(LINK_BUS);linkChannel.onmessage=handleReply;}
+    catch{status('This browser can’t connect the reply tab to the lobby.');return;}
+    show('roomForm',false);show('room',true);show('newInvite',true);show('start',true);show('botsLabel',true);
+    refreshHost();newInvite();return;
+  }
+  $('roomSubmit').disabled=true;
+  try {
+    let url;
+    try{url=new URL(value);}catch{throw new Error('Invalid code');}
+    if(url.origin!==location.origin||url.pathname!==location.pathname)throw new Error('Invalid code');
+    const data=await readLink(new URLSearchParams(url.hash.slice(1)).get('invite'),'invite');
+    show('roomForm',false);show('room',true);$('roster').textContent=activeName;
+    await connectGuest(data.sdp,data.id);
+  }catch(e){status(e.message);show('joinCodeLabel',true);}
+  finally{$('roomSubmit').disabled=false;}
+}
+async function deliverReply() {
+  show('menu',false);show('reset',true);status('Sending the reply to your lobby tab…');
+  try{
+    const payload=await readLink(replyLink,'reply');
+    const channel=new BroadcastChannel(LINK_BUS), request=token();
+    await new Promise(resolve=>{
+      const timeout=setTimeout(()=>{status('Invalid code');resolve();},3500);
+      channel.onmessage=({data:m})=>{
+        if(m?.kind!=='result'||m.request!==request)return;
+        clearTimeout(timeout);status(m.text);resolve();
+      };
+      channel.postMessage({kind:'redeem',request,payload});
+    });
+    channel.close();
+  }catch(e){status(e.message);}
+}
+
 function openRoom(type,code) {
   role=type;
-  if(!signalUrl){status('Multiplayer isn’t configured on this site. The Dojo is still available.');return;}
   status(type==='host'?'Creating lobby…':'Joining lobby…');
   let socket, rejected=false;
   try{socket=new WebSocket(signalUrl);}catch{status('The lobby service address is invalid.');return;}
@@ -311,8 +446,8 @@ function openRoom(type,code) {
     if(m.type==='created'&&type==='host'){
       lobbyCode=m.code;
       const link=new URL(location.href);link.hash=new URLSearchParams({room:lobbyCode});
-      $('outgoing').value=link.href;$('roomCode').textContent=lobbyCode;
-      show('roomForm',false);show('room',true);show('inviteLabel',true);show('copy',true);show('start',true);
+      showShare(link.href,'Invite',lobbyCode);
+      show('roomForm',false);show('room',true);show('start',true);show('botsLabel',true);
       refreshHost();status('Share the link or the 8-character code.');return;
     }
     if(m.type==='joined'&&type==='guest'){
@@ -342,30 +477,43 @@ function openRoom(type,code) {
   };
 }
 $('start').onclick=()=>{
-  if(mode!=='lobby'||$('start').disabled||!lobbyCode)return;
+  if(mode!=='lobby'||$('start').disabled)return;
   roomSend({type:'lock'});
   peers=peers.filter(net.ready);
   for(const p of roomPeers.values())if(!peers.includes(p))dropped(p);
   game=new Game(peers.length+1,crypto.getRandomValues(new Uint32Array(1))[0],false);
-  const s=game.snapshot();
-  const roster=[activeName,...peers.map(p=>p.name)];
-  for(const [i,p] of peers.entries())p.control.send(JSON.stringify({type:'start',id:i+1,names:roster,state:Array.from(s)}));
+  const requested=Number($('botsPerTeam').value);
+  const bots=Number.isFinite(requested)?Math.max(0,Math.min(MAX_BOTS_PER_TEAM,Math.trunc(requested))):0;
+  game.add_bots(bots);
+  const s=game.snapshot(), roster=[activeName,...peers.map(p=>p.name)];
+  const used=new Set(roster.map(nameKey));
+  for(const team of teamName)for(let i=0,n=1;i<bots;i++){
+    let name;do{name=`${team} Bot ${n++}`;}while(used.has(nameKey(name)));
+    used.add(nameKey(name));roster.push(name);
+  }
+  for(const [i,p] of peers.entries()){
+    p.playerId=i+1;
+    p.control.send(JSON.stringify({type:'start',id:p.playerId,names:roster,state:Array.from(s)}));
+  }
   begin(s,0,roster);lock();
 };
 function advance(now) {
-  // Cap catch-up after a sleeping/backgrounded tab.
-  carry+=Math.min(now-previous,DT*5);
+  if(!game||ended||snapshot[3]>=0||now<=lastSimAt)return;
+  // The host clock is independent of rendering. Cap catch-up after sleep.
+  carry+=Math.min(now-lastSimAt,DT*5);
+  lastSimAt=now;
   let ticked=false;
   while(carry>=DT){
     carry-=DT;
     game.input(0,bits(),yaw,pitch);
-    for(const [i,p] of peers.entries())if(p.input)game.input(i+1,now-p.lastInput<300?p.input[0]:0,p.input[1],p.input[2]);
+    for(const p of peers)if(p.input)game.input(p.playerId,now-p.lastInput<300?p.input[0]:0,p.input[1],p.input[2]);
     game.step();ticked=true;
   }
   if(!ticked)return;
   snapshot=game.snapshot();
   if(role==='host'&&(snapshot[0]-lastSentTick>=3||snapshot[3]>=0)){
     lastSentTick=snapshot[0];
+    if(snapshot[3]>=0)clearInterval(hostTimer);
     for(const p of peers){
       net.send(p,snapshot);
       if(snapshot[3]>=0&&net.ready(p))p.control.send(JSON.stringify({type:'finish',state:Array.from(snapshot)}));
@@ -375,8 +523,8 @@ function advance(now) {
 function frame(now) {
   if(mode==='playing') {
     if(!ended){
-      if(game)advance(now);
-      else if(now>=nextInput){nextInput=now+1000/45;ownInput[0]=bits();ownInput[1]=yaw;ownInput[2]=pitch;net.send(guest,ownInput);}
+      if(role==='practice')advance(now);
+      else if(role==='guest'&&now>=nextInput){nextInput=now+1000/45;ownInput[0]=bits();ownInput[1]=yaw;ownInput[2]=pitch;net.send(guest,ownInput);}
       updateHud();
     }
     view.draw(snapshot,self,yaw,pitch,scope,Math.min(.055,(now-previous)/1000));
@@ -384,7 +532,8 @@ function frame(now) {
   previous=now;requestAnimationFrame(frame);
 }
 for(const id of buttons)$(id).disabled=true;
-try {
+if(replyLink!==null)await deliverReply();
+else try {
   await init({module_or_path:new URL('./lazer_bg.wasm',location.href)});
   reloadTicks=shot_cooldown_ticks();
   const dojoData=new Game(2,1,true), yardData=new Game(2,1,false);
@@ -395,7 +544,8 @@ try {
   view.draw(null);
   for(const id of buttons)$(id).disabled=false;
   status(`${view.backend} ready`);
-  if(invite!==null){
+  if(inviteLink!==null)choose('guest',location.href);
+  else if(invite!==null&&signalUrl){
     const code=normalizeCode(invite);
     if(validCode(code)){
       choose('guest',code);

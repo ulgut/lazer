@@ -9,16 +9,15 @@ async function completeIce(pc) {
     pc.addEventListener('icegatheringstatechange',changed); changed();
   });
 }
-function code(description) { return `SY4.${btoa(JSON.stringify(description.toJSON()))}`; }
+function code(description) { return `SY5.${btoa(JSON.stringify(description.toJSON()))}`; }
 export function parse(text,type) {
   const token=text.trim();
-  if(/^SY[1-3]\./.test(token)) throw new Error('This invite is from an older build. Both players should refresh and create a new invite.');
-  if(!token.startsWith('SY4.')||token.length>60000) throw new Error('That is not a Switchyard code.');
+  if(!token.startsWith('SY5.')||token.length>60000)throw new Error('Invalid code');
   try {
     const result=JSON.parse(atob(token.slice(4)));
     if(result.type!==type||typeof result.sdp!=='string') throw new Error();
     return result;
-  } catch {throw new Error(`Paste a valid ${type==='offer'?'invite':'answer'} code.`);}
+  } catch {throw new Error('Invalid code');}
 }
 function peer() {
   const pc=new RTCPeerConnection(config);

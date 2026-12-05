@@ -1,10 +1,9 @@
 import * as T from 'three/webgpu';
 import { createTagger } from './tagger.js';
-import { playerOffset } from './state.js';
+import { MAX_ACTORS as MAX, isActive, playerOffset } from './state.js';
 
 export const TEAM = ['#5caaff', '#ff666f'];
 const SIZES = [0x475463, 0x394350, 0x254e82, 0x80313a, 0x667082];
-const MAX = 8;
 const box = new T.BoxGeometry();
 // Bake face shading into the shared cube. No per-pixel lights or shadow maps.
 const normals=box.getAttribute('normal'), faceColors=[];
@@ -133,7 +132,9 @@ export async function createView(canvas, map, layouts, zones) {
     const k=1-Math.exp(-dt*28);
     let ac=0, lc=0;
     for(let i=0;i<n;i++) {
-      const p=smooth[i], o=playerOffset(i), [x,y,z]=s.subarray(o,o+3);
+      const p=smooth[i];
+      if(!isActive(s,i)){p.seen=false;continue;}
+      const o=playerOffset(i), [x,y,z]=s.subarray(o,o+3);
       const deaths=s[o+8];
       const snapThis=snap||!p.seen||p.deaths!==deaths||(p.x-x)**2+(p.z-z)**2>20;
       p.deaths=deaths;
@@ -183,7 +184,7 @@ export async function createView(canvas, map, layouts, zones) {
     mp.drawImage(background,0,0,360,218);
     for(let i=0;i<n;i++) {
       const o=playerOffset(i);
-      if(s[o+5]!==team) continue;
+      if(!isActive(s,i)||s[o+5]!==team)continue;
       const p=smooth[i], x=mx(p.x), z=mz(p.z);
       mp.fillStyle=i===id?'#fff':TEAM[team];mp.beginPath();
       if(i===id) {mp.moveTo(x+Math.sin(yaw)*10,z-Math.cos(yaw)*10);mp.lineTo(x+Math.sin(yaw+2.5)*6,z-Math.cos(yaw+2.5)*6);mp.lineTo(x+Math.sin(yaw-2.5)*6,z-Math.cos(yaw-2.5)*6);mp.closePath();}

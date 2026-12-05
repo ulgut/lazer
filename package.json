@@ -4,8 +4,15 @@
   "type": "module",
   "scripts": {
     "build": "wasm-pack build --target web --release && node build.mjs",
-    "serve": "node serve.mjs"
+    "serve": "node serve.mjs",
+    "test:e2e": "playwright test"
   },
-  "dependencies": { "three": "0.180.0", "ws": "^8.18.3" },
-  "devDependencies": { "esbuild": "0.25.10" }
+  "dependencies": {
+    "three": "0.180.0",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "esbuild": "0.25.10"
+  }
 }

@@ -24,6 +24,15 @@ const server=createServer((req,res)=>{
 const wss=new WebSocketServer({noServer:true,maxPayload:64_000});
 const origins=new Set((process.env.LAZER_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean));
 const rooms=new Map();
+const joinBudgets=new Map();
+function allowJoin(address,now=Date.now()){
+  let budget=joinBudgets.get(address);
+  if(!budget||budget.until<=now){
+    if(!budget&&joinBudgets.size>=4096)return false;
+    budget={until:now+60_000,attempts:0};joinBudgets.set(address,budget);
+  }
+  return ++budget.attempts<=60;
+}
 const newId=()=>randomBytes(12).toString('base64url');
 const alphabet='0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 function newCode(){
@@ -48,10 +57,11 @@ server.on('upgrade',(req,socket,head)=>{
   if(req.url!=='/signal'||(!sameOrigin&&!origins.has(origin))||wss.clients.size>=256){
     socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');socket.destroy();return;
   }
-  wss.handleUpgrade(req,socket,head,ws=>wss.emit('connection',ws));
+  wss.handleUpgrade(req,socket,head,ws=>wss.emit('connection',ws,req));
 });
 
-wss.on('connection',ws=>{
+wss.on('connection',(ws,req)=>{
+  const address=req.socket.remoteAddress;
   ws.alive=true;ws.on('error',()=>ws.terminate());ws.on('pong',()=>{ws.alive=true;});
   let room, id, windowStarted=Date.now(), messages=0;
   const registerTimeout=setTimeout(()=>{if(!room)ws.close(1008,'Lobby required');},15_000);
@@ -66,9 +76,10 @@ wss.on('connection',ws=>{
         const code=newCode();room={code,host:ws,guests:new Map(),names:new Set([nameKey(m.name)]),locked:false};rooms.set(code,room);
         send(ws,{type:'created',code});clearTimeout(registerTimeout);
       }else if(m.type==='join'){
-        if(!validName(m.name))return fail(ws,'Enter your name.');
+        if(!allowJoin(address))return denyJoin(ws);
         const found=typeof m.code==='string'?rooms.get(m.code):null;
         if(!found||found.locked||found.guests.size>=7)return denyJoin(ws);
+        if(!validName(m.name))return fail(ws,'Enter your name.');
         const key=nameKey(m.name);
         if(found.names.has(key))return send(ws,{type:'error',text:'That name is already taken in this lobby.',field:'name'});
         room=found;id=newId();ws.nameKey=key;room.names.add(key);room.guests.set(id,ws);clearTimeout(registerTimeout);
@@ -77,7 +88,7 @@ wss.on('connection',ws=>{
       return;
     }
     if(room.host===ws){
-      if(m.type==='lock'){room.locked=true;return;}
+      if(m.type==='lock'){room.locked=true;send(ws,{type:'locked'});return;}
       const guest=room.guests.get(m.id);
       if(!guest)return;
       if(!room.locked&&m.type==='offer'&&typeof m.code==='string'&&m.code.length<60000)send(guest,{type:'offer',code:m.code});
@@ -98,6 +109,8 @@ wss.on('connection',ws=>{
   });
 });
 const heartbeat=setInterval(()=>{
+  const now=Date.now();
+  for(const [address,budget] of joinBudgets)if(budget.until<=now)joinBudgets.delete(address);
   for(const ws of wss.clients){if(!ws.alive)ws.terminate();else{ws.alive=false;ws.ping();}}
 },30_000);
 server.on('close',()=>clearInterval(heartbeat));
