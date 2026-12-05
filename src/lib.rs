@@ -14,7 +14,7 @@ const PLAYER_FIELDS: usize = 10;
 const WIN: u32 = 10;
 const SPRINT: u32 = 64;
 const SCOPE: u32 = 128;
-const SHOT_COOLDOWN_TICKS: u32 = 30;
+const SHOT_COOLDOWN_TICKS: u32 = 15; // 250 ms at 60 Hz.
 
 #[wasm_bindgen]
 pub fn shot_cooldown_ticks() -> u32 {
@@ -786,17 +786,17 @@ mod tests {
         }
     }
     #[test]
-    fn weapon_fires_at_most_twice_per_second() {
+    fn weapon_fires_at_most_once_every_250_ms() {
         let mut g = Game::new(2, 1, true);
         g.input(0, 32, 0., 0.);
         g.step();
         assert_eq!(g.snapshot()[11], 1.);
-        for _ in 0..29 {
+        for _ in 0..14 {
             g.step();
         }
         assert_eq!(g.snapshot()[11], 1.);
         g.step();
-        assert_eq!(g.snapshot()[11], 31.);
+        assert_eq!(g.snapshot()[11], 16.);
     }
     #[test]
     fn tagged_player_returns_to_their_assigned_spawn() {
