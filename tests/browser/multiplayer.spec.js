@@ -61,6 +61,9 @@ async function exercisePlayer(player, observer, id) {
   }).toBe(true);
   // Don't move the mouse while locked: pointer movement changes the aim.
   await player.mouse.down();
+  // Keep the button held long enough for guest input to reach the host between
+  // snapshots; an immediate down/up can be lost when the guest is backgrounded.
+  await player.waitForTimeout(100);
   await player.mouse.up();
   await expect.poll(async () => (await stateAt(observer, id)).shot).toBeGreaterThan(before.shot);
   await player.evaluate(() => document.exitPointerLock());
