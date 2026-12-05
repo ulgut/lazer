@@ -15,6 +15,10 @@ test('custom movement, shooting, and scope controls work after reload', async ({
   const controls = page.getByRole('button', { name: 'Controls', exact: true });
   const binding = label => page.getByRole('button', { name: `Rebind ${label}`, exact: true });
   await controls.click();
+  const sensitivity=page.getByRole('slider',{name:'Mouse sensitivity'});
+  await expect(sensitivity).toHaveValue('100');
+  await sensitivity.press('End');
+  await expect(page.locator('#sensitivityValue')).toHaveText('250%');
   for (const [action, key] of [['Move forward','I'], ['Shoot','K'], ['Scope','O']]) {
     await binding(action).click();
     await page.keyboard.press(`Key${key}`);
@@ -22,6 +26,8 @@ test('custom movement, shooting, and scope controls work after reload', async ({
   }
   await page.reload();
   await controls.click();
+  await expect(sensitivity).toHaveValue('250');
+  await expect(page.locator('#sensitivityValue')).toHaveText('250%');
   await expect(binding('Move forward')).toHaveText('I');
   await expect(binding('Shoot')).toHaveText('K');
   await expect(binding('Scope')).toHaveText('O');

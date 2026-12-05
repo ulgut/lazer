@@ -19,7 +19,7 @@ npm run build
 npm run serve
 ```
 
-Open [localhost:8080](http://127.0.0.1:8080/). Use **Controls** to customize movement, shooting, and scoping. Bindings are saved in your browser.
+Open [localhost:8080](http://127.0.0.1:8080/). Use **Controls** to customize movement, shooting, and scoping. Bindings and mouse sensitivity are saved in your browser.
 
 # Development
 

@@ -15,6 +15,7 @@
   <p>Fast 3D laser tag. First team to ten tags wins.</p>
   <div class="buttons" id="menu"><button id="practice">Dojo</button><button id="host">New Game</button><button id="join">Join Game</button><button id="controls">Controls</button></div>
   <div id="controlsPanel" hidden>
+    <div class="sensitivity"><label for="mouseSensitivity">Mouse sensitivity</label><output id="sensitivityValue" for="mouseSensitivity">100%</output><input id="mouseSensitivity" type="range" min="25" max="250" step="5" value="100"></div>
     <div id="bindingRows"></div>
     <p id="controlsStatus" role="status"></p>
     <div class="buttons"><button id="resetBindings">Reset defaults</button><button id="closeControls">Back</button></div>

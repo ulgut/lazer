@@ -221,7 +221,7 @@ document.addEventListener('click',e=>{
 });
 document.addEventListener('mousemove',e=>{
   if(document.pointerLockElement!==view?.canvas||ended||chatting||paused) return;
-  const scale=scope?.00105:.0021;
+  const scale=(scope?.00105:.0021)*bindings.sensitivity()/100;
   yaw=(yaw+e.movementX*scale)%(2*Math.PI);pitch=Math.min(1.5,Math.max(-1.5,pitch-e.movementY*scale));
 });
 document.addEventListener('mousedown',e=>{

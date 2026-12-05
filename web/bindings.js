@@ -1,4 +1,6 @@
 const STORAGE_KEY = 'lazer.keybinds.v1';
+const SENSITIVITY_KEY = 'lazer.mouseSensitivity.v1';
+const DEFAULT_SENSITIVITY = 100;
 const ACTIONS = [
   { id: 'forward', label: 'Move forward', bit: 1, default: 'KeyW' },
   { id: 'backward', label: 'Move backward', bit: 2, default: 'KeyS' },
@@ -21,8 +23,12 @@ export function inputLabel(input) {
 }
 
 export function createBindings() {
-  let values = defaults();
+  let values = defaults(), sensitivity = DEFAULT_SENSITIVITY;
   try {
+    const storedSensitivity = Number(localStorage.getItem(SENSITIVITY_KEY));
+    if (Number.isInteger(storedSensitivity) && storedSensitivity >= 25 && storedSensitivity <= 250 && storedSensitivity % 5 === 0) {
+      sensitivity = storedSensitivity;
+    }
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
     if (saved && ACTIONS.every(({ id }) => typeof saved[id] === 'string' && supported.test(saved[id]))
         && new Set(ACTIONS.map(({ id }) => saved[id])).size === ACTIONS.length) {
@@ -35,8 +41,15 @@ export function createBindings() {
     index();
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(values)); } catch { /* Storage is optional. */ }
   };
+  function setSensitivity(value) {
+    if (!Number.isFinite(value)) return;
+    sensitivity = Math.max(25, Math.min(250, Math.round(value / 5) * 5));
+    try { localStorage.setItem(SENSITIVITY_KEY, String(sensitivity)); } catch { /* Storage is optional. */ }
+  }
   index();
   return {
+    sensitivity: () => sensitivity,
+    setSensitivity,
     label: id => inputLabel(values[id]),
     flag: input => byInput.get(canonical(input)) ?? 0,
     assign(id, physicalInput) {
@@ -48,7 +61,7 @@ export function createBindings() {
       save();
       return { swapped: conflict?.label };
     },
-    reset() { values = defaults(); save(); },
+    reset() { values = defaults(); save(); setSensitivity(DEFAULT_SENSITIVITY); },
   };
 }
 
@@ -56,9 +69,16 @@ export function setupControls(bindings, onChange) {
   const byId = id => document.getElementById(id);
   const menu = byId('menu'), panel = byId('controlsPanel'), status = byId('controlsStatus');
   const rows = byId('bindingRows'), open = byId('controls');
+  const slider = byId('mouseSensitivity'), sliderValue = byId('sensitivityValue');
   const buttons = new Map();
   let pending = null, blockContextMenu = false;
+  function drawSensitivity() {
+    slider.value = bindings.sensitivity();
+    sliderValue.value = `${bindings.sensitivity()}%`;
+  }
+  slider.addEventListener('input', () => { bindings.setSensitivity(slider.valueAsNumber); drawSensitivity(); });
   function draw() {
+    drawSensitivity();
     for (const [id, button] of buttons) {
       button.textContent = pending === id ? 'Waiting for input…' : bindings.label(id);
       button.setAttribute('aria-pressed', String(pending === id));
@@ -98,7 +118,7 @@ export function setupControls(bindings, onChange) {
     if (!event.repeat && event.key !== '/') assign(event.code);
   }, true);
   window.addEventListener('pointerdown', event => {
-    if (!pending || (event.button === 0 && event.target.closest?.('button'))) return;
+    if (!pending || (event.button === 0 && event.target.closest?.('button, input, label[for="mouseSensitivity"]'))) return;
     event.preventDefault(); event.stopImmediatePropagation();
     if (event.button === 2) {
       blockContextMenu = true;
