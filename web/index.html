@@ -13,7 +13,16 @@
 <main id="lobby"><section>
   <div class="eyebrow">LAZER / ARENA 01</div><h1>SWITCHYARD<span>.</span></h1>
   <p>Fast 3D laser tag. First team to ten tags wins.</p>
-  <div class="buttons" id="menu"><button id="practice">Dojo</button><button id="host">New Game</button><button id="join">Join Game</button></div>
+  <div class="buttons" id="menu"><button id="practice">Dojo</button><button id="host">New Game</button><button id="join">Join Game</button><button id="controls">Controls</button></div>
+  <div id="controlsPanel" hidden>
+    <div id="bindingRows"></div>
+    <p id="controlsStatus" role="status"></p>
+    <div class="buttons"><button id="resetBindings">Reset defaults</button><button id="closeControls">Back</button></div>
+  </div>
+  <form id="dojoForm" hidden>
+    <label for="dojoBots">Bots <input id="dojoBots" type="number" min="0" max="8" value="1" required></label>
+    <button type="submit">Start Dojo</button>
+  </form>
   <form id="roomForm" hidden>
     <label for="playerName">Your name<input id="playerName" required maxlength="24" autocomplete="nickname" placeholder="Display name"></label>
     <label id="joinCodeLabel" for="joinCode"><span id="joinCodeTitle">Invite link</span><input id="joinCode" autocomplete="off" spellcheck="false" placeholder="Paste an invite link"></label>
@@ -27,7 +36,7 @@
   </div>
   <button id="reset" hidden>Back</button>
   <p id="status" role="status">Loading…</p>
-  <footer>DESKTOP · WASD walk · Shift + W sprint · Space jump · Left mouse tag · Hold right mouse to scope · / chat · Esc opens/closes menu</footer>
+  <footer id="controlLegend"></footer>
 </section></main>
 <div id="overlay" hidden><button id="exit">Return to lobby</button></div>
 <script type="module" src="./main.js"></script>

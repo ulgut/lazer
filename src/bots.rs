@@ -1,15 +1,12 @@
-use super::{clear, Box3, Input, Player, SPRINT};
+use super::{clear, next_random, Box3, Input, Player, SHOT_COOLDOWN_TICKS, SPRINT};
 use std::collections::VecDeque;
 
-const WIDTH: usize = 79;
-const DEPTH: usize = 51;
-const CELLS: usize = WIDTH * DEPTH;
 const NONE: u16 = u16::MAX;
 
-fn point(cell: usize) -> [f32; 2] {
+fn point(cell: usize, width: usize, origin: [f32; 2]) -> [f32; 2] {
     [
-        (cell % WIDTH) as f32 * 2. - 78.,
-        (cell / WIDTH) as f32 * 2. - 50.,
+        origin[0] + (cell % width) as f32 * 2.,
+        origin[1] + (cell / width) as f32 * 2.,
     ]
 }
 fn dist2(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -17,6 +14,8 @@ fn dist2(a: [f32; 2], b: [f32; 2]) -> f32 {
 }
 
 pub(super) struct Nav {
+    width: usize,
+    origin: [f32; 2],
     walkable: Vec<u16>,
     edges: Vec<[u16; 4]>,
     // Reuse host-side pathfinding scratch space across all bots.
@@ -25,48 +24,64 @@ pub(super) struct Nav {
 }
 impl Nav {
     pub(super) fn new(boxes: &[Box3]) -> Self {
+        let floor = boxes[0];
+        let origin = [floor.lo[0] + 2., floor.lo[2] + 2.];
+        let dimension = |i| {
+            ((floor.hi[i] - floor.lo[i]) as usize / 2)
+                .saturating_sub(1)
+                .max(1)
+        };
+        let (width, depth) = (dimension(0), dimension(2));
+        let cells = width * depth;
+        assert!(cells < NONE as usize);
         let traversable = |x: f32, z: f32| {
             [(0., 0.), (0.24, 0.), (-0.24, 0.), (0., 0.24), (0., -0.24)]
                 .into_iter()
                 .all(|(dx, dz)| clear([x + dx, 0., z + dz], boxes))
         };
-        let open: Vec<_> = (0..CELLS)
+        let open: Vec<_> = (0..cells)
             .map(|cell| {
-                let [x, z] = point(cell);
+                let [x, z] = point(cell, width, origin);
                 traversable(x, z)
             })
             .collect();
-        let walkable: Vec<_> = (0..CELLS).filter(|&i| open[i]).map(|i| i as u16).collect();
-        let mut edges = vec![[NONE; 4]; CELLS];
+        let walkable: Vec<_> = (0..cells).filter(|&i| open[i]).map(|i| i as u16).collect();
+        let mut edges = vec![[NONE; 4]; cells];
         for &cell in &walkable {
             let at = cell as usize;
-            let [x, z] = point(at);
+            let [x, z] = point(at, width, origin);
             for (k, (dx, dz)) in [(1isize, 0isize), (-1, 0), (0, 1), (0, -1)]
                 .into_iter()
                 .enumerate()
             {
-                let col = (at % WIDTH) as isize + dx;
-                let row = (at / WIDTH) as isize + dz;
-                if !(0..WIDTH as isize).contains(&col) || !(0..DEPTH as isize).contains(&row) {
+                let col = (at % width) as isize + dx;
+                let row = (at / width) as isize + dz;
+                if !(0..width as isize).contains(&col) || !(0..depth as isize).contains(&row) {
                     continue;
                 }
-                let next = row as usize * WIDTH + col as usize;
+                let next = row as usize * width + col as usize;
                 if open[next] && traversable(x + dx as f32, z + dz as f32) {
                     edges[at][k] = next as u16;
                 }
             }
         }
         Self {
+            width,
+            origin,
             walkable,
             edges,
-            parents: vec![NONE; CELLS],
-            queue: VecDeque::with_capacity(CELLS),
+            parents: vec![NONE; cells],
+            queue: VecDeque::with_capacity(cells),
         }
     }
     fn nearest(&self, pos: [f32; 2]) -> Option<u16> {
-        self.walkable.iter().copied().min_by(|&a, &b| {
-            dist2(point(a as usize), pos).total_cmp(&dist2(point(b as usize), pos))
-        })
+        self.walkable
+            .iter()
+            .copied()
+            .min_by(|&a, &b| dist2(self.point(a), pos).total_cmp(&dist2(self.point(b), pos)))
+    }
+    fn point(&self, cell: u16) -> [f32; 2] {
+        point(cell as usize, self.width, self.origin)
     }
     fn route(&mut self, start: [f32; 2], goal: [f32; 2], route: &mut Vec<[f32; 2]>) {
         route.clear();
@@ -81,10 +96,10 @@ impl Nav {
             if at == dst {
                 let mut cell = dst;
                 while cell != src {
-                    route.push(point(cell as usize));
+                    route.push(self.point(cell));
                     cell = self.parents[cell as usize];
                 }
-                let start_point = point(src as usize);
+                let start_point = self.point(src);
                 if dist2(start, start_point) > 0.20 {
                     route.push(start_point);
                 }
@@ -108,10 +123,9 @@ pub(super) struct Bot {
     shoot_after: u32,
     deaths: u32,
     random: u32,
-    error: [f32; 2],
 }
 impl Bot {
-    pub(super) fn new(id: usize) -> Self {
+    pub(super) fn new(id: usize, seed: u32) -> Self {
         Self {
             id,
             route: Vec::new(),
@@ -119,15 +133,11 @@ impl Bot {
             sight: None,
             shoot_after: 0,
             deaths: 0,
-            random: (id as u32 + 1).wrapping_mul(2_654_435_761),
-            error: [0.; 2],
+            random: (seed ^ (id as u32 + 1).wrapping_mul(2_654_435_761)).max(1),
         }
     }
     fn jitter(&mut self) -> f32 {
-        self.random ^= self.random << 13;
-        self.random ^= self.random >> 17;
-        self.random ^= self.random << 5;
-        (self.random % 2001) as f32 * 0.001 - 1.
+        (next_random(&mut self.random) % 2001) as f32 * 0.001 - 1.
     }
     pub(super) fn think(
         &mut self,
@@ -173,13 +183,28 @@ impl Bot {
             let other = &players[i];
             if other.active && other.safe == 0 {
                 let [u, h, v] = other.pos;
-                if (tick + phase).is_multiple_of(15) {
-                    self.error = [self.jitter() * 0.017, self.jitter() * 0.012];
-                }
+                let range = (u - x).hypot(v - z).max(0.05);
+                let shooting = tick >= self.shoot_after
+                    && bot
+                        .last_shot
+                        .is_none_or(|shot| tick - shot >= SHOT_COOLDOWN_TICKS);
+                let (side, height) = if shooting {
+                    // Sample once per shot in arena units, so misses are possible even up close.
+                    // A wide shot is more likely at long range and still uses normal hit detection.
+                    let miss_rate = 0.30 + (range / 48.).min(1.) * 0.18;
+                    if (self.jitter() + 1.) * 0.5 < miss_rate {
+                        let sign = if self.jitter() < 0. { -1. } else { 1. };
+                        (sign * (0.95 + self.jitter() * 0.25), self.jitter() * 0.34)
+                    } else {
+                        (self.jitter() * 0.14, self.jitter() * 0.16)
+                    }
+                } else {
+                    (0., 0.)
+                };
                 return Input {
-                    yaw: (u - x).atan2(z - v) + self.error[0],
-                    pitch: (h - y - 0.40).atan2((u - x).hypot(v - z)) + self.error[1],
-                    bits: if tick >= self.shoot_after { 32 } else { 0 },
+                    yaw: (u - x).atan2(z - v) + side.atan2(range),
+                    pitch: (h - y - 0.40 + height).atan2(range),
+                    bits: if shooting { 32 } else { 0 },
                 };
             }
         }

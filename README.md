@@ -4,7 +4,7 @@
   <img src="docs/lazer.png" alt="First-person view of the Lazer Dojo with the tagger, scoreboard, and minimap" width="880">
 </p>
 
-Lazer is a 3D browser laser-tag game built with Rust and WebAssembly. Practice in the Dojo or play a first-to-ten team match in Switchyard. The host can add up to eight bots per team; bots are optional and don’t count as connected players. Multiplayer uses peer-to-peer WebRTC: send a friend an invite link, then open their reply in the same browser profile as your open lobby tab.
+Lazer is a 3D browser laser-tag game built with Rust and WebAssembly. Practice against configurable bots in the Dojo (one by default) or play a first-to-ten team match in Switchyard. The host can add up to eight bots per team; bots are optional and don’t count as connected players. Multiplayer uses peer-to-peer WebRTC: send a friend an invite link, then open their reply in the same browser profile as your open lobby tab.
 
 # Install
 
@@ -19,7 +19,7 @@ npm run build
 npm run serve
 ```
 
-Open [localhost:8080](http://127.0.0.1:8080/).
+Open [localhost:8080](http://127.0.0.1:8080/). Use **Controls** to customize movement, shooting, and scoping. Bindings are saved in your browser.
 
 # Development
 

@@ -3,11 +3,12 @@ import { createView, TEAM } from './render.js';
 import * as net from './net.js';
 import { MAX_ACTORS, MAX_BOTS_PER_TEAM, isActive, playerOffset, rankedPlayers } from './state.js';
 import { LINK_BUS, LINK_VERSION, makeLink, readLink, token } from './links.js';
+import { createBindings, mouseInput, setupControls } from './bindings.js';
 
 const $=id=>document.getElementById(id);
 const show=(id,visible)=>{$(id).hidden=!visible;};
 const status=text=>{$('status').textContent=text;};
-const buttons=['practice','host','join'];
+const buttons=['practice','host','join','controls'];
 const signalUrl=LAZER_SIGNAL_URL;
 const params=new URLSearchParams(location.hash.slice(1));
 const invite=params.get('room'), inviteLink=params.get('invite'), replyLink=params.get('reply');
@@ -24,12 +25,17 @@ const normalizeCode=value=>value.trim().toUpperCase();
 const validCode=value=>/^[0-9A-HJKMNP-TV-Z]{8}$/.test(value);
 let names=[];
 const nameOf=id=>names[id]||`Player ${id+1}`;
-const keys=new Set();
-const keyBits={KeyW:1,KeyS:2,KeyA:4,KeyD:8,Space:16,ShiftLeft:64,ShiftRight:64};
+const bindings=createBindings(), pressedInputs=new Map();
+const SHOOT=32,SCOPE=128;
+let heldBits=0;
+setupControls(bindings,()=>{
+  const label=bindings.label;
+  $('controlLegend').textContent=`DESKTOP · ${['forward','left','backward','right'].map(label).join('/')} move · ${label('jump')} jump · ${label('sprint')} sprint · ${label('shoot')} shoot · ${label('scope')} scope · / chat · Esc menu`;
+});
 const ownInput=new Float32Array(3);
 const teamName=['Blue','Red'];
 const DT=1000/60;
-let view, game, snapshot, mode='lobby', role, ended=false, self=0, yaw=0, pitch=0, fire=false, scope=false;
+let view, game, snapshot, mode='lobby', role, ended=false, self=0, yaw=0, pitch=0, scope=false;
 let guest, peers=[], lastScores='', lastSentTick=-1, carry=0, nextInput=0, previous=performance.now();
 let hostTimer, lastSimAt=0;
 let sound, oldScore=0, chatting=false, paused=false, lastChat=-Infinity;
@@ -129,9 +135,25 @@ function toggleMenu() {
   if(paused){paused=false;show('overlay',false);$('exit').blur();if(!document.pointerLockElement)lock();}
   else showMenu();
 }
-function clearInput() {keys.clear();fire=false;fireUntil=0;scope=false;document.body.classList.remove('scoped');}
-// Keep a fast tap alive across the next simulation tick or network input packet.
-function bits() {let result=((fire||performance.now()<fireUntil)?32:0)|(scope?128:0);for(const key of keys) result|=keyBits[key];return result;}
+function refreshScope() {scope=!!(heldBits&SCOPE);document.body.classList.toggle('scoped',scope);}
+function clearInput() {pressedInputs.clear();heldBits=0;fireUntil=0;refreshScope();}
+function pressInput(input) {
+  const flag=bindings.flag(input);
+  if(!flag)return false;
+  if(pressedInputs.has(input))return true;
+  pressedInputs.set(input,flag);heldBits|=flag;
+  // Keep a fast tap alive across the next simulation tick or network input packet.
+  if(flag===SHOOT)fireUntil=performance.now()+80;
+  if(flag===SCOPE)refreshScope();
+  return true;
+}
+function releaseInput(input) {
+  if(!pressedInputs.delete(input))return;
+  heldBits=0;
+  for(const flag of pressedInputs.values())heldBits|=flag;
+  refreshScope();
+}
+function bits() {return heldBits|(performance.now()<fireUntil?SHOOT:0);}
 function begin(state, id, roster=[]) {
   names=Array.isArray(roster)?roster.slice(0,MAX_ACTORS).map(cleanName):[];
   self=id; snapshot=state; const p=playerOffset(id);yaw=state[p+3];pitch=state[p+4];
@@ -141,7 +163,8 @@ function begin(state, id, roster=[]) {
   show('lobby',false); show('hud',true);
   show('leaderboard',role!=='practice');
   const t=state[p+5];
-  $('hint').textContent=`${role==='practice'?'PRACTICE':`${teamName[t].toUpperCase()} TEAM`} · Shift sprint · RMB scope · / chat · Esc menu`;
+  const botLabel=state[4]===2?'1 BOT':`${state[4]-1} BOTS`;
+  $('hint').textContent=`${role==='practice'?`DOJO · ${botLabel}`:`${teamName[t].toUpperCase()} TEAM`} · ${bindings.label('sprint')} sprint · ${bindings.label('scope')} scope · / chat · Esc menu`;
   $('hint').style.color=TEAM[t];
   show('overlay',false);
 }
@@ -189,9 +212,11 @@ document.addEventListener('keydown',e=>{
   }
   if(paused||chatting)return;
   if(e.key==='/'&&!e.repeat){e.preventDefault();openChat(true);return;}
-  if(document.pointerLockElement===view?.canvas&&keyBits[e.code]){keys.add(e.code);e.preventDefault();}
+  if(document.pointerLockElement===view?.canvas&&bindings.flag(e.code)){
+    e.preventDefault();if(!e.repeat)pressInput(e.code);
+  }
 });
-document.addEventListener('keyup',e=>keys.delete(e.code));
+document.addEventListener('keyup',e=>releaseInput(e.code));
 addEventListener('blur',clearInput);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)clearInput();});
 document.addEventListener('click',e=>{
@@ -206,10 +231,9 @@ document.addEventListener('mousemove',e=>{
 });
 document.addEventListener('mousedown',e=>{
   if(document.pointerLockElement!==view?.canvas||ended||chatting||paused) return;
-  if(e.button===0){fire=true;fireUntil=performance.now()+80;}
-  if(e.button===2){scope=true;document.body.classList.add('scoped');}
+  if(pressInput(mouseInput(e.button)))e.preventDefault();
 });
-document.addEventListener('mouseup',e=>{if(e.button===0)fire=false;if(e.button===2){scope=false;document.body.classList.remove('scoped');}});
+document.addEventListener('mouseup',e=>releaseInput(mouseInput(e.button)));
 document.addEventListener('contextmenu',e=>{if(mode==='playing'&&e.target===view.canvas)e.preventDefault();});
 
 function refreshHost() {
@@ -260,7 +284,21 @@ $('copy').onclick=async()=>{
   }
 };
 $('host').onclick=()=>choose('host');$('join').onclick=()=>choose('guest');
-$('practice').onclick=()=>{role='practice';game=new Game(2,1,true);begin(game.snapshot(),0,[cleanName(nameField.value)||'You','Target']);lock();};
+$('practice').onclick=()=>{
+  show('menu',false);show('dojoForm',true);show('reset',true);status('');$('dojoBots').select();
+};
+function botCount(id) {
+  const value=$(id).valueAsNumber;
+  return Number.isFinite(value)?Math.max(0,Math.min(MAX_BOTS_PER_TEAM,Math.trunc(value))):0;
+}
+$('dojoForm').onsubmit=e=>{
+  e.preventDefault();
+  role='practice';
+  const count=botCount('dojoBots');
+  game=new Game(count,crypto.getRandomValues(new Uint32Array(1))[0],true);
+  const roster=[cleanName(nameField.value)||'You',...Array.from({length:count},(_,i)=>`Bot ${i+1}`)];
+  begin(game.snapshot(),0,roster);lock();
+};
 function hostPeerReady(p) {
   if(mode!=='lobby'||roomPeers.get(p.roomId)!==p||!net.ready(p)||peers.includes(p))return;
   clearTimeout(p.timer);peers.push(p);refreshHost();
@@ -506,8 +544,7 @@ $('start').onclick=()=>{
   peers=peers.filter(net.ready);
   for(const p of roomPeers.values())if(!peers.includes(p))dropped(p);
   game=new Game(peers.length+1,crypto.getRandomValues(new Uint32Array(1))[0],false);
-  const requested=Number($('botsPerTeam').value);
-  const bots=Number.isFinite(requested)?Math.max(0,Math.min(MAX_BOTS_PER_TEAM,Math.trunc(requested))):0;
+  const bots=botCount('botsPerTeam');
   game.add_bots(bots);
   const s=game.snapshot(), roster=[activeName,...peers.map(p=>p.name)];
   const used=new Set(roster.map(nameKey));
@@ -562,7 +599,7 @@ if(replyLink!==null)await deliverReply();
 else try {
   await init({module_or_path:new URL('./lazer_bg.wasm',location.href)});
   reloadTicks=shot_cooldown_ticks();
-  const dojoData=new Game(2,1,true), yardData=new Game(2,1,false);
+  const dojoData=new Game(0,1,true), yardData=new Game(2,1,false);
   const layouts={dojo:dojoData.geometry(),yard:yardData.geometry()}, zones=dojoData.hitboxes();
   dojoData.free();yardData.free();
   view=await createView($('view'),$('map'),layouts,zones);
