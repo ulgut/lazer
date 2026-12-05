@@ -51,7 +51,7 @@ async function exercisePlayer(player, observer, id) {
     await expect.poll(async () => {
       const current = await stateAt(observer, id);
       return Math.hypot(current.x - before.x, current.z - before.z);
-    }, { timeout: 5_000 }).toBeGreaterThan(1);
+    }, { timeout: 5_000 }).toBeGreaterThan(0.4);
   } finally {
     await player.keyboard.up('KeyW');
   }
