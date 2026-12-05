@@ -1,0 +1,11 @@
+{
+  "name": "lazer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "wasm-pack build --target web --release && node build.mjs",
+    "serve": "node serve.mjs"
+  },
+  "dependencies": { "three": "0.180.0", "ws": "^8.18.3" },
+  "devDependencies": { "esbuild": "0.25.10" }
+}

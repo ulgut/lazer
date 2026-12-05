@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lazer — Switchyard</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='8' fill='%23101926'/%3E%3Cpath d='M8 20h24M20 8v24' stroke='%2350eaff' stroke-width='3'/%3E%3C/svg%3E"><link rel="stylesheet" href="./style.css"></head>
+<body>
+<canvas id="view" aria-label="3D arena"></canvas>
+<div id="hud" hidden>
+  <div id="score" aria-label="Team points"><span class="blue">BLUE <strong id="bluePoints">0</strong></span><span class="scoreDivider" aria-hidden="true">:</span><span class="red">RED <strong id="redPoints">0</strong></span></div><div id="radar"><canvas id="map" width="720" height="436" aria-label="Team minimap"></canvas>
+  <table id="leaderboard" hidden aria-label="Player kills and deaths"><thead><tr><th scope="col">Player</th><th scope="col" title="Kills">K</th><th scope="col" title="Deaths">D</th></tr></thead><tbody id="ranks"></tbody></table></div><div id="cross"></div>
+  <div id="chat"><div id="chatLog" role="log" aria-live="polite"></div><form id="chatForm" hidden><label for="chatInput" class="sr">Chat message</label><input id="chatInput" maxlength="180" autocomplete="off" placeholder="Message everyone…" /></form></div>
+  <div id="charge" aria-label="Weapon cooldown"><div id="chargeFill"></div></div>
+  <div id="hint"></div><div id="backend"></div>
+</div>
+<main id="lobby"><section>
+  <div class="eyebrow">LAZER / ARENA 01</div><h1>SWITCHYARD<span>.</span></h1>
+  <p>Fast 3D laser tag. First team to ten tags wins.</p>
+  <div class="buttons" id="menu"><button id="practice">Dojo</button><button id="host">New Game</button><button id="join">Join Game</button></div>
+  <form id="roomForm" hidden>
+    <label for="playerName">Your name<input id="playerName" required maxlength="24" autocomplete="nickname" placeholder="Display name"></label>
+    <label id="joinCodeLabel" for="joinCode">Game code<input id="joinCode" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="8-character code"></label>
+    <button id="roomSubmit" type="submit">Continue</button>
+  </form>
+  <div id="room" hidden>
+    <div id="roster"></div>
+    <label id="inviteLabel" for="outgoing" hidden>Invite link · <strong id="roomCode"></strong><input id="outgoing" readonly></label>
+    <div class="buttons"><button id="copy" hidden>Copy Invite Link</button><button id="start" hidden>Start Game</button></div>
+  </div>
+  <button id="reset" hidden>Back</button>
+  <p id="status" role="status">Loading…</p>
+  <footer>DESKTOP · WASD walk · Shift + W sprint · Space jump · Left mouse tag · Hold right mouse to scope · Enter chat · Esc releases mouse</footer>
+</section></main>
+<div id="overlay" hidden><strong id="overlayTitle"></strong><button id="capture">Capture mouse</button><button id="exit">Return to lobby</button></div>
+<script type="module" src="./main.js"></script>
+</body></html>
