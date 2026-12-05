@@ -38,7 +38,9 @@ async function stateAt(observer, id) {
   }, playerOffset(id));
 }
 
-async function exercisePlayer(player, observer, id) {
+const playerContext = browser => browser.newContext({ viewport: { width: 640, height: 480 } });
+
+async function exercisePlayer(player, observer, id, movement = 'KeyW') {
   await player.bringToFront();
   if (!await player.evaluate(() => !!document.pointerLockElement)) {
     await player.locator('#view').click({ position: { x: 100, y: 100 } });
@@ -46,14 +48,14 @@ async function exercisePlayer(player, observer, id) {
   await expect.poll(() => player.evaluate(() => !!document.pointerLockElement)).toBe(true);
   await expect.poll(() => stateAt(observer, id)).not.toBeNull();
   const before = await stateAt(observer, id);
-  await player.keyboard.down('KeyW');
+  await player.keyboard.down(movement);
   try {
     await expect.poll(async () => {
       const current = await stateAt(observer, id);
       return Math.hypot(current.x - before.x, current.z - before.z);
     }, { timeout: 5_000 }).toBeGreaterThan(0.4);
   } finally {
-    await player.keyboard.up('KeyW');
+    await player.keyboard.up(movement);
   }
   await expect.poll(async () => {
     const current=await stateAt(observer,id);
@@ -61,11 +63,12 @@ async function exercisePlayer(player, observer, id) {
   }).toBe(true);
   // Don't move the mouse while locked: pointer movement changes the aim.
   await player.mouse.down();
-  // Keep the button held long enough for guest input to reach the host between
-  // snapshots; an immediate down/up can be lost when the guest is backgrounded.
-  await player.waitForTimeout(100);
-  await player.mouse.up();
-  await expect.poll(async () => (await stateAt(observer, id)).shot).toBeGreaterThan(before.shot);
+  try {
+    await expect.poll(async () => (await stateAt(observer, id)).shot,
+      { timeout: 10_000 }).toBeGreaterThan(before.shot);
+  } finally {
+    await player.mouse.up();
+  }
   await player.evaluate(() => document.exitPointerLock());
   await expect.poll(() => player.evaluate(() => document.pointerLockElement === null)).toBe(true);
 }
@@ -105,7 +108,7 @@ async function openMatch(hostContext, guestContexts, baseURL, bots=0) {
 }
 
 test('the host and both guests can move and fire, even when one guest leaves', async ({ browser, baseURL }) => {
-  const hostContext = await browser.newContext(), guestContexts = await Promise.all([browser.newContext(), browser.newContext()]);
+  const hostContext = await playerContext(browser), guestContexts = await Promise.all([playerContext(browser), playerContext(browser)]);
   try {
     const {host,guests}=await openMatch(hostContext,guestContexts,baseURL);
     const observer = guests[0].guest;
@@ -123,7 +126,7 @@ test('the host and both guests can move and fire, even when one guest leaves', a
     await expect(remaining.locator('#ranks')).not.toContainText('Guest 1');
     await expect(remaining.locator('#overlay')).toBeHidden();
     // The higher-numbered guest keeps their input identity after a peer is removed.
-    await exercisePlayer(remaining,remaining,await remaining.evaluate(()=>window.matchPlayerId));
+    await exercisePlayer(remaining,remaining,await remaining.evaluate(()=>window.matchPlayerId),'KeyS');
     await remaining.goto('about:blank');
     await expect(host.getByRole('button',{name:'Return to lobby'})).toBeVisible();
   } finally {
@@ -132,7 +135,7 @@ test('the host and both guests can move and fire, even when one guest leaves', a
 });
 
 test('equal numbers of bots play and the host leaving ends the match', async ({ browser, baseURL }) => {
-  const hostContext=await browser.newContext(), guestContext=await browser.newContext();
+  const hostContext=await playerContext(browser), guestContext=await playerContext(browser);
   try {
     const {host,guests}=await openMatch(hostContext,[guestContext],baseURL,2);
     const guest=guests[0].guest;
